@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, Region},
+    compositor::{CompositorHandler, CompositorState, Region, SurfaceData},
     delegate_compositor, delegate_foreign_toplevel_list, delegate_layer, delegate_output,
     delegate_pointer, delegate_registry, delegate_relative_pointer, delegate_seat, delegate_shm,
     delegate_subcompositor,
@@ -51,7 +51,9 @@ use smithay_client_toolkit::{
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+        pointer::{
+            CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
+        },
         relative_pointer::{RelativeMotionEvent, RelativePointerHandler, RelativePointerState},
         Capability, SeatHandler, SeatState,
     },
@@ -579,7 +581,16 @@ struct Manager {
     /// Kept bound so its toplevel events keep flowing.
     _wlr_manager: Option<ZwlrForeignToplevelManagerV1>,
     wlr_toplevels: HashMap<wayland_client::backend::ObjectId, WlrToplevel>,
-    pointer: Option<WlPointer>,
+    /// Themed so previews can show a hand cursor (and a grab cursor while
+    /// dragging): `wp_cursor_shape_v1` where the compositor has it, the
+    /// XCursor theme otherwise.
+    pointer: Option<ThemedPointer>,
+    /// The pointer is over one of our surfaces. Cursor changes are only
+    /// sent then: off our surfaces the cursor belongs to whatever client
+    /// is under it.
+    pointer_over_us: bool,
+    /// For the XCursor fallback, which loads theme cursors on demand.
+    conn: Connection,
     relative_pointer_state: RelativePointerState,
     /// Drives drags when available: relative motion doesn't depend on
     /// where the (moving) preview surface currently is.
@@ -697,6 +708,8 @@ impl Manager {
             _wlr_manager: wlr_manager,
             wlr_toplevels: HashMap::new(),
             pointer: None,
+            pointer_over_us: false,
+            conn: conn.clone(),
             relative_pointer_state: RelativePointerState::bind(&globals, &qh),
             relative_pointer: None,
             chrome_pool,
@@ -1396,6 +1409,8 @@ impl Manager {
             let mut positions = self.positions.lock_recover();
             positions.list_position = Some((list.x, list.y));
             positions.save();
+            drop(positions);
+            self.set_cursor(CursorIcon::Pointer);
             return;
         }
         if end != DragEnd::Release {
@@ -1442,8 +1457,24 @@ impl Manager {
             PointerEventKind::Release { button, .. } if button == BTN_LEFT => {
                 self.finish_list_drag(DragEnd::Release);
             }
-            PointerEventKind::Enter { .. } => self.settle_stale_drags(),
+            PointerEventKind::Enter { .. } => {
+                self.settle_stale_drags();
+                self.set_cursor(CursorIcon::Pointer);
+            }
             _ => {}
+        }
+    }
+
+    /// Show `icon` while the pointer is over one of our surfaces. Purely
+    /// cosmetic: it doesn't touch focus or input routing, and a failure
+    /// (no enter serial yet, icon missing from the XCursor theme) just
+    /// leaves the current cursor.
+    fn set_cursor(&self, icon: CursorIcon) {
+        if !self.pointer_over_us {
+            return;
+        }
+        if let Some(p) = &self.pointer {
+            let _ = p.set_cursor(&self.conn, icon);
         }
     }
 
@@ -1788,6 +1819,7 @@ impl Manager {
     /// surface currently is, so there's no feedback loop with the
     /// compositor applying earlier moves.
     fn apply_drag_moves(&mut self) {
+        let mut drag_started = false;
         let ids: Vec<u64> = self
             .previews
             .values()
@@ -1814,6 +1846,7 @@ impl Manager {
                     continue;
                 }
                 p.drag.dragged = true;
+                drag_started = true;
             }
             let current = OutRect {
                 x: p.output_origin.0,
@@ -1835,32 +1868,47 @@ impl Manager {
             }
         }
 
-        let others: Vec<DragRect> = self.previews.values().map(Preview::rect).collect();
-        if let Some(l) = self.list.as_mut().filter(|l| l.pending_move) {
-            l.pending_move = false;
-            if !l.drag.active {
-                return;
-            }
-            let (dx, dy) = l.drag_delta;
-            if !l.drag.dragged {
-                if dx.abs() < DRAG_THRESHOLD_PX as f64 && dy.abs() < DRAG_THRESHOLD_PX as f64 {
-                    return;
-                }
-                l.drag.dragged = true;
-            }
-            let (x, y) = dragged_position(
-                l.drag.origin_window,
-                (dx, dy),
-                (l.width as i32, l.height as i32),
-                &others,
-                l.output(),
-            );
-            if (x, y) != (l.x, l.y) {
-                (l.x, l.y) = (x, y);
-                l.apply_margins();
-                l.layer.commit();
-            }
+        if self.apply_list_drag_move() {
+            drag_started = true;
         }
+        if drag_started {
+            self.set_cursor(CursorIcon::Grabbing);
+        }
+    }
+
+    /// The list window's half of `apply_drag_moves`. Returns true when
+    /// this move took the press past the drag threshold.
+    fn apply_list_drag_move(&mut self) -> bool {
+        let others: Vec<DragRect> = self.previews.values().map(Preview::rect).collect();
+        let Some(l) = self.list.as_mut().filter(|l| l.pending_move) else {
+            return false;
+        };
+        l.pending_move = false;
+        if !l.drag.active {
+            return false;
+        }
+        let (dx, dy) = l.drag_delta;
+        let mut started = false;
+        if !l.drag.dragged {
+            if dx.abs() < DRAG_THRESHOLD_PX as f64 && dy.abs() < DRAG_THRESHOLD_PX as f64 {
+                return false;
+            }
+            l.drag.dragged = true;
+            started = true;
+        }
+        let (x, y) = dragged_position(
+            l.drag.origin_window,
+            (dx, dy),
+            (l.width as i32, l.height as i32),
+            &others,
+            l.output(),
+        );
+        if (x, y) != (l.x, l.y) {
+            (l.x, l.y) = (x, y);
+            l.apply_margins();
+            l.layer.commit();
+        }
+        started
     }
 
     /// End a press/drag on preview `id`: a press without a drag is a
@@ -1886,9 +1934,17 @@ impl Manager {
         let mut positions = self.positions.lock_recover();
         positions.set(name, x, y);
         positions.save();
+        drop(positions);
+        self.set_cursor(CursorIcon::Pointer);
     }
 
     fn handle_pointer(&mut self, event: &PointerEvent) {
+        // Every surface this client gets pointer events for is ours.
+        match event.kind {
+            PointerEventKind::Enter { .. } => self.pointer_over_us = true,
+            PointerEventKind::Leave { .. } => self.pointer_over_us = false,
+            _ => {}
+        }
         if self
             .list
             .as_ref()
@@ -1942,7 +1998,10 @@ impl Manager {
             // the cursor leaves it mid-drag, so the release can go to
             // another surface. Entering any preview while a drag is still
             // marked active means that happened: settle it.
-            PointerEventKind::Enter { .. } => self.settle_stale_drags(),
+            PointerEventKind::Enter { .. } => {
+                self.settle_stale_drags();
+                self.set_cursor(CursorIcon::Pointer);
+            }
             _ => {}
         }
     }
@@ -2324,11 +2383,21 @@ impl SeatHandler for Manager {
         capability: Capability,
     ) {
         if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            let cursor_surface = self.compositor.create_surface(qh);
+            self.pointer = self
+                .seat_state
+                .get_pointer_with_theme::<_, SurfaceData>(
+                    qh,
+                    &seat,
+                    self.shm.wl_shm(),
+                    cursor_surface,
+                    ThemeSpec::System,
+                )
+                .ok();
             if let Some(pointer) = &self.pointer {
                 self.relative_pointer = self
                     .relative_pointer_state
-                    .get_relative_pointer(pointer, qh)
+                    .get_relative_pointer(pointer.pointer(), qh)
                     .ok();
             }
         }
@@ -2344,9 +2413,9 @@ impl SeatHandler for Manager {
             if let Some(rp) = self.relative_pointer.take() {
                 rp.destroy();
             }
-            if let Some(p) = self.pointer.take() {
-                p.release();
-            }
+            // Dropping a ThemedPointer releases the wl_pointer.
+            self.pointer = None;
+            self.pointer_over_us = false;
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
