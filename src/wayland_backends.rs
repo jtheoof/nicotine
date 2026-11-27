@@ -339,6 +339,10 @@ impl WindowManager for KWinManager {
             .context("Failed to restore window")?;
         Ok(())
     }
+
+    fn close_window(&self, window_id: u32) -> Result<()> {
+        crate::x11_manager::ewmh_close(&self.conn, self.screen_num, window_id)
+    }
 }
 
 // ============================================================================
@@ -535,6 +539,22 @@ impl WindowManager for SwayManager {
             .context("Failed to restore window")?;
         Ok(())
     }
+
+    fn close_window(&self, window_id: u32) -> Result<()> {
+        // Sway's `kill` is a polite close request (xdg_toplevel.close /
+        // WM_DELETE_WINDOW), not a process kill.
+        let output = Command::new("swaymsg")
+            .arg(format!("[con_id={}] kill", window_id))
+            .output()
+            .context("Failed to close window")?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "Failed to close window: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(())
+    }
 }
 
 // ============================================================================
@@ -622,6 +642,14 @@ impl HyprDispatch {
         Self {
             legacy: vec!["movetoworkspacesilent".into(), format!("special,{sel}")],
             lua: format!(r#"hl.dsp.window.move({{ workspace = "special", window = "{sel}" }})"#),
+        }
+    }
+
+    /// Ask the window to close (`kill` would be the forceful one).
+    fn close(sel: &str) -> Self {
+        Self {
+            legacy: vec!["closewindow".into(), sel.into()],
+            lua: format!(r#"hl.dsp.window.close({{ window = "{sel}" }})"#),
         }
     }
 
@@ -968,6 +996,11 @@ impl WindowManager for HyprlandManager {
         ))
         .context("Failed to restore window")
     }
+
+    fn close_window(&self, window_id: u32) -> Result<()> {
+        self.dispatch(HyprDispatch::close(&self.selector(window_id)?))
+            .context("Failed to close window")
+    }
 }
 
 // ============================================================================
@@ -1183,6 +1216,10 @@ impl WindowManager for GnomeManager {
         // Activating an iconified window both un-minimizes and focuses it.
         self.activate_window(window_id)
     }
+
+    fn close_window(&self, window_id: u32) -> Result<()> {
+        crate::x11_manager::ewmh_close(&self.conn, self.screen_num, window_id)
+    }
 }
 
 #[cfg(test)]
@@ -1295,6 +1332,7 @@ mod hyprland_tests {
             HyprDispatch::resize_to(sel, 3, 4),
             HyprDispatch::to_special(sel),
             HyprDispatch::to_current_workspace(sel),
+            HyprDispatch::close(sel),
         ] {
             assert!(d.lua.starts_with("hl.dsp."), "{}", d.lua);
             assert!(

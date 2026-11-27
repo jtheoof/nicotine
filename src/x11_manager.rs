@@ -278,6 +278,33 @@ impl X11Manager {
     }
 }
 
+/// EWMH `_NET_CLOSE_WINDOW`: ask the window manager to close `window_id`
+/// politely (it sends the client WM_DELETE_WINDOW). Shared with the
+/// XWayland-based KWin and GNOME backends.
+pub(crate) fn ewmh_close(conn: &RustConnection, screen_num: usize, window_id: u32) -> Result<()> {
+    let net_close_window = conn.intern_atom(false, b"_NET_CLOSE_WINDOW")?.reply()?.atom;
+    let root = conn.setup().roots[screen_num].root;
+    // data: [timestamp, source indication]; 2 = a pager/tool acting for
+    // the user.
+    let event = ClientMessageEvent {
+        response_type: CLIENT_MESSAGE_EVENT,
+        format: 32,
+        sequence: 0,
+        window: window_id,
+        type_: net_close_window,
+        data: ClientMessageData::from([x11rb::CURRENT_TIME, 2, 0, 0, 0]),
+    };
+    conn.send_event(
+        false,
+        root,
+        EventMask::SUBSTRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_REDIRECT,
+        event,
+    )
+    .context("send _NET_CLOSE_WINDOW")?;
+    conn.flush()?;
+    Ok(())
+}
+
 impl WindowManager for X11Manager {
     fn get_eve_windows(&self) -> Result<Vec<EveWindow>> {
         self.get_eve_windows()
@@ -306,5 +333,9 @@ impl WindowManager for X11Manager {
 
     fn restore_window(&self, window_id: u32) -> Result<()> {
         self.restore_window(window_id)
+    }
+
+    fn close_window(&self, window_id: u32) -> Result<()> {
+        ewmh_close(&self.conn, self.screen_num, window_id)
     }
 }

@@ -38,6 +38,18 @@ pub fn pid_is_eve_client(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
+/// Linux/Unix: pids of every running EVE client (`exefile.exe`), found
+/// by scanning /proc, whether or not it has a window yet.
+#[cfg(unix)]
+pub fn running_client_pids() -> Vec<u32> {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    dir.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|&pid| pid_is_eve_client(pid))
+        .collect()
+}
+
 /// Windows: returns true if the process backing `pid` is the EVE
 /// client. Resolves the full executable image path via
 /// `QueryFullProcessImageNameW` and compares the basename against

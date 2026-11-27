@@ -26,6 +26,12 @@ pub trait WindowManager: Send + Sync {
 
     /// Restore a minimized window
     fn restore_window(&self, window_id: u32) -> Result<()>;
+
+    /// Ask a window to close, as its titlebar close button would: the
+    /// client gets to shut down by itself, nothing is killed.
+    fn close_window(&self, _window_id: u32) -> Result<()> {
+        anyhow::bail!("closing windows isn't supported on this platform")
+    }
 }
 
 #[cfg(unix)]

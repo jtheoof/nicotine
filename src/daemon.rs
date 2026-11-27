@@ -19,6 +19,9 @@ pub enum Command {
     Switch(usize),
     Refresh,
     Stack,
+    /// Close every EVE client window; on Linux, SIGTERM any client still
+    /// running after `STOP_CLIENTS_GRACE`.
+    StopClients,
     /// Show the config panel; replies "ok" when a panel in this process
     /// took the request, "no-panel" when the daemon runs headless.
     Show,
@@ -33,6 +36,7 @@ impl Command {
             "backward" => Some(Command::Backward),
             "refresh" => Some(Command::Refresh),
             "stack" => Some(Command::Stack),
+            "stop-clients" => Some(Command::StopClients),
             "show" => Some(Command::Show),
             "quit" => Some(Command::Quit),
             _ => {
@@ -421,6 +425,7 @@ impl Daemon {
                         eprintln!("Restack failed: {}", e);
                     }
                 }
+                Command::StopClients => self.stop_clients(),
                 Command::Show => {
                     let shown = crate::panel_bridge::request(crate::panel_bridge::UiRequest::Open);
                     let reply = if shown { "ok" } else { "no-panel" };
@@ -436,6 +441,51 @@ impl Daemon {
     }
 }
 
+/// How long EVE clients get to exit after the close request before the
+/// survivors get SIGTERM.
+#[cfg(unix)]
+const STOP_CLIENTS_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl Daemon {
+    /// Ask every EVE client window to close, like its close button. On
+    /// Linux, clients still running once the grace period is over (no
+    /// window yet, or one that ignored the request) get SIGTERM. Never
+    /// SIGKILL.
+    fn stop_clients(&self) {
+        #[cfg(unix)]
+        let pids = crate::eve_match::running_client_pids();
+        let windows = self.wm.get_eve_windows().unwrap_or_default();
+        println!("Stopping {} EVE client window(s)", windows.len());
+        for w in &windows {
+            if let Err(e) = self.wm.close_window(w.id) {
+                eprintln!("Couldn't close EVE client {}: {e:#}", w.title);
+            }
+        }
+        #[cfg(unix)]
+        std::thread::spawn(move || {
+            std::thread::sleep(STOP_CLIENTS_GRACE);
+            terminate_remaining(&pids);
+        });
+    }
+}
+
+/// SIGTERM each of `pids` that is still an EVE client (re-checked, so a
+/// pid reused by another process since is left alone).
+#[cfg(unix)]
+fn terminate_remaining(pids: &[u32]) {
+    use nix::sys::signal::{kill, Signal};
+    use nix::unistd::Pid;
+    for &pid in pids {
+        if !crate::eve_match::pid_is_eve_client(pid) {
+            continue;
+        }
+        println!("EVE client {pid} still running; sending SIGTERM");
+        if let Err(e) = kill(Pid::from_raw(pid as i32), Signal::SIGTERM) {
+            eprintln!("SIGTERM to EVE client {pid} failed: {e}");
+        }
+    }
+}
+
 pub fn send_command(command: &str) -> Result<()> {
     ipc::send_line(command)
 }
@@ -443,6 +493,14 @@ pub fn send_command(command: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_stop_clients_command() {
+        assert!(matches!(
+            Command::from_str("stop-clients\n"),
+            Some(Command::StopClients)
+        ));
+    }
 
     #[test]
     fn parses_show_command() {
