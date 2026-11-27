@@ -248,9 +248,11 @@ impl PreviewManager {
         let new_x = snapped_x.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         let new_y = snapped_y.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
 
+        let mut drag_started = false;
         match target {
             DragTarget::Preview(name) => {
                 if let Some(preview) = self.previews.get_mut(&name) {
+                    drag_started = !preview.drag.dragged;
                     preview.drag.dragged = true;
                     preview.x = new_x;
                     preview.y = new_y;
@@ -258,11 +260,22 @@ impl PreviewManager {
             }
             DragTarget::List => {
                 if let Some(list) = self.list_window.as_mut() {
+                    drag_started = !list.drag.dragged;
                     list.drag.dragged = true;
                     list.x = new_x;
                     list.y = new_y;
                 }
             }
+        }
+        // Motion only reaches us through the drag grab, so there is one
+        // to swap the cursor of. The window's hand cursor comes back on
+        // its own when the grab ends.
+        if drag_started && self.cursors.grabbing != x11rb::NONE {
+            let _ = self.conn.change_active_pointer_grab(
+                self.cursors.grabbing,
+                ev.time,
+                EventMask::POINTER_MOTION | EventMask::BUTTON_RELEASE,
+            );
         }
         let _ = self.conn.configure_window(
             window_id,

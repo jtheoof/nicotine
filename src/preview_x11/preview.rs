@@ -225,7 +225,8 @@ impl PreviewManager {
                     | EventMask::BUTTON_RELEASE,
             )
             .border_pixel(0)
-            .override_redirect(1);
+            .override_redirect(1)
+            .cursor(self.cursors.hand);
 
         conn.create_window(
             COPY_DEPTH_FROM_PARENT,

@@ -31,7 +31,7 @@ use x11rb::protocol::render::{ConnectionExt as _, CreatePictureAux as RenderCrea
 use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
-    ConnectionExt as _, EventMask, InputFocus, PropMode, StackMode, SubwindowMode, Window,
+    ConnectionExt as _, Cursor, EventMask, InputFocus, PropMode, StackMode, SubwindowMode, Window,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -237,6 +237,7 @@ fn run_manager(
     )?;
 
     let active_id = current_active_window(&conn, root, atoms.net_active_window).unwrap_or(0);
+    let cursors = Cursors::load(&conn, screen_num);
     let positions = Arc::new(Mutex::new(PreviewPositions::load()));
 
     // Track the size we last applied to all previews so we don't issue
@@ -266,6 +267,7 @@ fn run_manager(
         argb32_format,
         next_offset: 0,
         atoms,
+        cursors,
         active_id,
         active_character: None,
         positions,
@@ -295,6 +297,49 @@ struct Atoms {
     net_wm_window_opacity: u32,
 }
 
+/// Cursors shown over our windows. `x11rb::NONE` (not found in the
+/// cursor theme) means "inherit the parent's", which is what we had
+/// before setting any.
+struct Cursors {
+    /// Set on every preview and the list window: they're clickable.
+    hand: Cursor,
+    /// Swapped into the pointer grab once a press turns into a drag.
+    grabbing: Cursor,
+}
+
+impl Cursors {
+    fn load(conn: &RustConnection, screen_num: usize) -> Self {
+        let handle = x11rb::resource_manager::new_from_default(conn)
+            .ok()
+            .and_then(|db| {
+                x11rb::cursor::Handle::new(conn, screen_num, &db)
+                    .ok()?
+                    .reply()
+                    .ok()
+            });
+        let Some(handle) = handle else {
+            eprintln!("X11 cursor theme unavailable; previews keep the default cursor");
+            return Self {
+                hand: x11rb::NONE,
+                grabbing: x11rb::NONE,
+            };
+        };
+        // Theme names first, then the legacy X cursor-font names that
+        // older themes ship instead.
+        let first_found = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| handle.load_cursor(conn, n).unwrap_or(x11rb::NONE))
+                .find(|&c| c != x11rb::NONE)
+                .unwrap_or(x11rb::NONE)
+        };
+        Self {
+            hand: first_found(&["pointer", "hand2", "hand1"]),
+            grabbing: first_found(&["grabbing", "closedhand", "fleur"]),
+        }
+    }
+}
+
 struct PreviewManager {
     conn: Arc<RustConnection>,
     screen_num: usize,
@@ -318,6 +363,7 @@ struct PreviewManager {
     argb32_format: u32,
     next_offset: i32,
     atoms: Atoms,
+    cursors: Cursors,
     /// X11 id of the current foreground window (any X11 window, not just
     /// EVE). Compared against each preview's source_id to set is_active.
     active_id: u32,
