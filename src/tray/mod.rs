@@ -4,8 +4,8 @@
 //! Plasma, waybar's tray module and GNOME's AppIndicator extension
 //! display. Windows uses the notification area (`win`).
 //!
-//! The menu offers Open, Toggle previews, Restack (where supported) and
-//! Quit; a left click opens the panel. Actions that change panel state go
+//! The menu offers Open, Toggle previews, Restack (where supported), Stop
+//! EVE clients (Linux) and Quit; a left click opens the panel. Actions that change panel state go
 //! to the panel through `panel_bridge` so they persist like panel edits.
 
 use crate::config::LiveSettings;
@@ -33,6 +33,9 @@ enum Action {
     Open,
     TogglePreviews,
     Restack,
+    /// Close every EVE client (the daemon's `stop-clients`).
+    #[cfg(unix)]
+    StopClients,
     Quit,
 }
 
@@ -46,6 +49,10 @@ fn dispatch(action: Action) {
         }
         Action::Restack => {
             let _ = crate::daemon::send_command("stack");
+        }
+        #[cfg(unix)]
+        Action::StopClients => {
+            let _ = crate::daemon::send_command("stop-clients");
         }
         Action::Quit => {
             panel_bridge::request(UiRequest::Quit);

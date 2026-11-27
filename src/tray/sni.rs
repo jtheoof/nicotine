@@ -5,7 +5,17 @@ use crate::config::LiveSettings;
 use ksni::blocking::TrayMethods;
 use ksni::menu::StandardItem;
 use ksni::{Icon, MenuItem, ToolTip};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How often the tray re-checks whether any EVE client is running, for
+/// hosts that don't ask for a fresh menu before showing it.
+const CLIENT_POLL: Duration = Duration::from_secs(2);
+
+fn clients_running() -> bool {
+    !crate::eve_match::running_client_pids().is_empty()
+}
 
 struct SniTray {
     live: Arc<Mutex<LiveSettings>>,
@@ -82,10 +92,24 @@ impl ksni::Tray for SniTray {
         if self.restack_supported {
             items.push(item("Restack EVE windows", Action::Restack));
         }
+        // Stops every client at once; greyed out while none is running.
+        items.push(
+            StandardItem {
+                label: "Stop EVE clients".into(),
+                enabled: clients_running(),
+                activate: Box::new(|_: &mut SniTray| dispatch(Action::StopClients)),
+                ..Default::default()
+            }
+            .into(),
+        );
         items.push(MenuItem::Separator);
         items.push(item("Quit", Action::Quit));
         items
     }
+
+    /// Overriding this (even empty) makes ksni rebuild the menu right
+    /// before the host shows it, so "Stop EVE clients" is current.
+    fn menu_about_to_show(&mut self) {}
 
     fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
         // Keep serving: the tray reappears if the host comes back (e.g.
@@ -99,13 +123,18 @@ impl ksni::Tray for SniTray {
 /// The running tray's service handle, for `refresh` from any thread.
 static ACTIVE: Mutex<Option<ksni::blocking::Handle<SniTray>>> = Mutex::new(None);
 
-pub struct Handle(ksni::blocking::Handle<SniTray>);
+pub struct Handle {
+    tray: ksni::blocking::Handle<SniTray>,
+    /// Tells this tray's client watcher to stop.
+    stopped: Arc<AtomicBool>,
+}
 
 impl Drop for Handle {
     fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
         *ACTIVE.lock().unwrap() = None;
         // Removes the icon; the service thread winds down on its own.
-        let _ = self.0.shutdown();
+        let _ = self.tray.shutdown();
     }
 }
 
@@ -121,6 +150,23 @@ pub fn refresh() {
     });
 }
 
+/// Re-send the menu when EVE clients start or all stop, so the "Stop EVE
+/// clients" entry greys in and out even on hosts that keep showing a
+/// cached menu.
+fn watch_clients(handle: ksni::blocking::Handle<SniTray>, stopped: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let mut running = clients_running();
+        while !stopped.load(Ordering::Relaxed) {
+            std::thread::sleep(CLIENT_POLL);
+            let now = clients_running();
+            if now != running {
+                running = now;
+                handle.update(|_| {});
+            }
+        }
+    });
+}
+
 pub fn spawn(live: Arc<Mutex<LiveSettings>>, restack_supported: bool) -> Result<Handle, String> {
     SniTray {
         live,
@@ -129,7 +175,12 @@ pub fn spawn(live: Arc<Mutex<LiveSettings>>, restack_supported: bool) -> Result<
     .spawn()
     .map(|handle| {
         *ACTIVE.lock().unwrap() = Some(handle.clone());
-        Handle(handle)
+        let stopped = Arc::new(AtomicBool::new(false));
+        watch_clients(handle.clone(), Arc::clone(&stopped));
+        Handle {
+            tray: handle,
+            stopped,
+        }
     })
     .map_err(|e| match e {
         ksni::Error::Dbus(e) => format!("couldn't connect to D-Bus: {e}"),
