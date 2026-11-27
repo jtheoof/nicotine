@@ -67,7 +67,7 @@ rodio = { version = "0.22", default-features = false, features = [
 ] }
 
 [target.'cfg(unix)'.dependencies]
-x11rb = { version = "0.13", features = ["all-extensions"] }
+x11rb = { version = "0.13", features = ["all-extensions", "cursor"] }
 daemonize = "0.5"
 nix = { version = "0.29", features = ["fs", "poll", "process", "signal"] }
 evdev = "0.13"
