@@ -546,29 +546,14 @@ fn finish_after_stop(s: &mut SyncTab, result: Result<String, String>) {
         Ok(m) => println!("Sync after stop: {m}"),
         Err(e) => eprintln!("Sync after stop failed: {e}"),
     }
-    #[cfg(unix)]
-    {
-        // The notification stays short; the details (backup folder) are in
-        // the Sync tab and the log.
-        let body = match &result {
-            Ok(m) if m == NOTHING_TO_COPY => "Nothing to sync.".to_string(),
-            Ok(_) => "EVE settings have been synced.".to_string(),
-            Err(e) => format!("EVE settings were not synced: {e}"),
-        };
-        // The icon the package installs (hicolor `nicotine`), and the
-        // desktop entry, so notification daemons show it as Nicotine's.
-        let mut cmd = std::process::Command::new("notify-send");
-        cmd.args([
-            "--app-name=Nicotine",
-            "--icon=nicotine",
-            "--hint=string:desktop-entry:nicotine",
-            "Nicotine",
-            &body,
-        ]);
-        std::thread::spawn(move || {
-            let _ = cmd.status();
-        });
-    }
+    // The notification stays short; the details (backup folder) are in
+    // the Sync tab and the log.
+    let body = match &result {
+        Ok(m) if m == NOTHING_TO_COPY => "Nothing to sync.".to_string(),
+        Ok(_) => "EVE settings have been synced.".to_string(),
+        Err(e) => format!("EVE settings were not synced: {e}"),
+    };
+    crate::notify::send("Nicotine", &body);
     s.result = Some(
         result
             .map(|m| format!("Sync after stop: {m}"))

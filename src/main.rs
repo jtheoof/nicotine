@@ -15,6 +15,7 @@ mod daemon;
 mod eve_settings;
 mod ipc;
 mod lock;
+mod notify;
 mod panel_bridge;
 mod paths;
 mod preview_common;
