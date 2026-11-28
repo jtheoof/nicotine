@@ -12,6 +12,7 @@ mod config;
 mod config_panel;
 mod cycle_state;
 mod daemon;
+mod eve_settings;
 mod ipc;
 mod lock;
 mod panel_bridge;

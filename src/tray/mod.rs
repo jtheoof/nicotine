@@ -52,7 +52,9 @@ fn dispatch(action: Action) {
         }
         #[cfg(unix)]
         Action::StopClients => {
-            let _ = crate::daemon::send_command("stop-clients");
+            if crate::daemon::send_command("stop-clients").is_ok() {
+                panel_bridge::request(UiRequest::ClientsStopping);
+            }
         }
         Action::Quit => {
             panel_bridge::request(UiRequest::Quit);
