@@ -539,7 +539,7 @@ fn finish_after_stop(s: &mut SyncTab, result: Result<String, String>) {
         Ok(_) => "EVE settings have been synced.".to_string(),
         Err(e) => format!("EVE settings were not synced: {e}"),
     };
-    crate::notify::send("Nicotine", &body);
+    crate::notify::send("Nicotine", &body, crate::notify::Urgency::Normal);
     s.result = Some(
         result
             .map(|m| format!("Sync after stop: {m}"))

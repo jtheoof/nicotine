@@ -27,6 +27,7 @@ High-performance EVE Online multiboxing tool for Linux (X11 & Wayland) and Windo
 - **Minimize inactive clients** — optional, reduces resource usage when cycling away
 - **System tray** — optional: closing the panel keeps Nicotine running behind a tray icon (Open, show/hide previews, restack, quit)
 - **Settings sync** — copy a main character's EVE settings to its alts (keeping each alt's own ship and drone setup), and graphics between launcher settings profiles
+- **Local threats** — watches every client's Local member list, even in the background, and sends a desktop notification when a hostile or neutral pilot is in a character's system; the region is a box you drag over the member list (Wayland, notify-only)
 
 ## Roadmap
 - Comprehensive documentation
@@ -180,7 +181,7 @@ sudo evtest /dev/input/eventX # Replace X with the correct event number i.e even
 
 ### Config Panel & Previews
 
-`nicotine start` opens the config panel and spawns one preview window per running EVE client. The panel has four tabs: **Display** (display mode, preview windows, system tray), **Characters** (cycle order, per-character jump hotkeys, the main character), **Hotkeys**, and **Sync** (settings sync between characters, see below). Changes apply live; saves debounce to disk.
+`nicotine start` opens the config panel and spawns one preview window per running EVE client. The panel has five tabs: **Display** (display mode, preview windows, system tray), **Characters** (cycle order, per-character jump hotkeys, the main character), **Hotkeys**, **Sync** (settings sync between characters, see below) and **Local** (Local threats, see below). Changes apply live; saves debounce to disk.
 
 Previews and the list window:
 - **Left-click-drag** to reposition; edges snap to adjacent windows
@@ -199,6 +200,24 @@ Tick **main** on a character in the Characters tab, then use the **Sync** tab to
 - **Graphics Profiles** copies the graphics settings (the `device` section of `core_public__.yaml`) from one profile to another, e.g. full graphics for the main and a low-graphics profile for alts.
 
 **Preview** shows every change before anything is written. With **Sync after Stop EVE clients** ticked, the tray's **Stop EVE clients** (or the Sync tab's button) syncs on its own once every client has closed, with the choices last made in the Sync tab and no preview, and reports the result in a desktop notification (Linux). **Apply** is disabled while any EVE client runs (EVE rewrites its settings when it exits). Replaced files are backed up under `~/.local/state/nicotine/settings-backups/<time>/` (`%LOCALAPPDATA%\nicotine\settings-backups` on Windows), and **Undo** puts them back. The settings are found in the Steam Proton prefix on Linux and under `%LOCALAPPDATA%\CCP\EVE` on Windows; another folder can be set in the Sync tab.
+
+#### Local threats
+
+The **Local** tab watches the Local member list of every EVE system you have a client in, about 3 times a second, also for clients in the background or on another workspace (not minimized ones). Clients in the same system see the same Local, so they take turns: one of them is captured each time. A system's count is the highest seen over the last 2 seconds, so blinking flags count even though they are too dim to see in their dark phase. It counts the hostile flags of EVE's default colortags: red, orange, yellow and teal (war targets, bad and terrible standing, criminals, suspects, retribution and kill rights, low security status, no standing, limited engagement), but not neutral standing, which is white (give it a colour in the overview settings to count neutrals) and sends a critical "Danger in local" notification when the count goes up: once per system when several clients share it (the system comes from the Local chat logs, so keep EVE's "Log chat to file" on), again when more threats show up, and separately for each system. A flag must look like one (a small square with straight edges and a white symbol), so the space or station behind the translucent Local window doesn't count. Each alert saves the frame with the most flags it saw, flags outlined, to `~/.local/state/nicotine/local-scan/alert-<character>.png`. It only reads pixels: nothing is sent to the game.
+
+**Set region…** opens a box over the focused EVE client: drag it (by its title strip or from inside) over the standing flags of the Local member list and resize it by its edges. While it is open it outlines the flags it counts and shows the count, so you can check it catches them, blinking ones included. **Apply** saves it; every client is then watched at the same place in its window (they share one layout, see Settings sync), scaled to its size. The tab lists what each client sees. **Save snapshot** saves every client's next frame to `~/.local/state/nicotine/local-scan/<character>.png`, and the region with the counted flags boxed to `<character>-region.png` (also `nicotine local-scan-snapshot`).
+
+Wayland only for now, on compositors with `ext-image-copy-capture` (Hyprland; the region box needs Hyprland). In `config.toml`:
+
+```toml
+[local_scan]
+enabled = true
+region = { x = 230, y = 610, width = 24, height = 420, client = [2560, 1440] }
+
+# A character whose layout differs gets its own region.
+[local_scan.regions]
+"Other Character" = { x = 40, y = 380, width = 24, height = 600, client = [2560, 1440] }
+```
 
 ## Configuration
 

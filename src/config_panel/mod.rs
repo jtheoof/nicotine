@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod local_tab;
 mod sync_tab;
 mod ui;
 
@@ -54,6 +55,7 @@ pub(super) enum Tab {
     Characters,
     Hotkeys,
     Sync,
+    Local,
 }
 
 /// A slider whose value can also be typed into its readout. Centralizes the
@@ -254,6 +256,8 @@ pub(super) struct Panel {
     pub tray_error: Option<String>,
     /// The Sync tab: settings sync between characters.
     pub sync: sync_tab::SyncTab,
+    /// The Local tab: the Local threat scanner.
+    pub local: local_tab::LocalTab,
 }
 
 impl Panel {
@@ -306,6 +310,7 @@ impl Panel {
             tray: None,
             tray_error: None,
             sync,
+            local: local_tab::LocalTab::default(),
         }
     }
 
@@ -494,6 +499,7 @@ pub(super) enum Message {
     /// The "main" box of a character: the one the Sync tab copies from.
     MainToggled(String, bool),
     Sync(sync_tab::SyncMsg),
+    Local(local_tab::LocalMsg),
 }
 
 fn update(panel: &mut Panel, message: Message) -> Task<Message> {
@@ -636,6 +642,7 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             panel.touch();
         }
         Message::Sync(m) => sync_tab::update(panel, m),
+        Message::Local(m) => local_tab::update(panel, m),
         Message::GrabRow(i) => {
             panel.dragging = Some(i);
             panel.drag_hover = Some(i);
@@ -835,6 +842,9 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                 UiRequest::ClientsStopping => {
                     sync_tab::update(panel, sync_tab::SyncMsg::ClientsStopping);
                 }
+                UiRequest::LocalRegionPicked(region) => {
+                    local_tab::update(panel, local_tab::LocalMsg::Picked(region));
+                }
             }
         }
     }
@@ -927,6 +937,13 @@ fn subscription(panel: &Panel) -> Subscription<Message> {
         subs.push(
             iced::time::every(Duration::from_secs(1))
                 .map(|_| Message::Sync(sync_tab::SyncMsg::ClientsPoll)),
+        );
+    }
+    // The Local tab's per-client status changes on its own.
+    if panel.active_tab == Tab::Local || panel.local.picking {
+        subs.push(
+            iced::time::every(Duration::from_secs(1))
+                .map(|_| Message::Local(local_tab::LocalMsg::Poll)),
         );
     }
     // Tray menu requests (see `panel_bridge`).

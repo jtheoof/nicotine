@@ -22,6 +22,10 @@ pub enum UiRequest {
     /// once they have all closed. (Only the Linux tray has that entry.)
     #[cfg_attr(windows, allow(dead_code))]
     ClientsStopping,
+    /// The Local threat region picker closed: the region on Apply, `None`
+    /// on Cancel. (Wayland only.)
+    #[cfg_attr(windows, allow(dead_code))]
+    LocalRegionPicked(Option<crate::config::ScanRegion>),
 }
 
 static SENDER: OnceLock<mpsc::UnboundedSender<UiRequest>> = OnceLock::new();

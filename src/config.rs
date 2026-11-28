@@ -238,6 +238,65 @@ pub struct Config {
     /// run them with no one at the panel.
     #[serde(default)]
     pub sync: SyncSettings,
+    /// Watch the Local member list and alert on non-friendly pilots.
+    #[serde(default)]
+    pub local_scan: LocalScanSettings,
+}
+
+/// A rectangle of an EVE client's window (top-left origin), in the
+/// window's size on screen when it was drawn (`client`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanRegion {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Width and height of the client window the region was drawn on.
+    /// The region scales with each client's frame size; unset, it is in
+    /// frame pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<[u32; 2]>,
+}
+
+impl ScanRegion {
+    /// The region in a `frame_w` x `frame_h` frame, clipped to it:
+    /// (x, y, width, height) in frame pixels, `None` if nothing is left.
+    #[cfg_attr(not(unix), allow(dead_code))] // only the Wayland grabber crops
+    pub fn in_frame(&self, frame_w: u32, frame_h: u32) -> Option<(u32, u32, u32, u32)> {
+        let (sx, sy) = match self.client {
+            Some([cw, ch]) if cw > 0 && ch > 0 => {
+                (frame_w as f64 / cw as f64, frame_h as f64 / ch as f64)
+            }
+            _ => (1.0, 1.0),
+        };
+        let x0 = (self.x as f64 * sx).round() as u32;
+        let y0 = (self.y as f64 * sy).round() as u32;
+        let x1 = (((self.x + self.width) as f64 * sx).round() as u32).min(frame_w);
+        let y1 = (((self.y + self.height) as f64 * sy).round() as u32).min(frame_h);
+        (x1 > x0 && y1 > y0).then(|| (x0, y0, x1 - x0, y1 - y0))
+    }
+}
+
+/// `[local_scan]` table: the Local scanner.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalScanSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    /// The part of every client's frame holding the standing flags of
+    /// the Local member list. Clients share one layout (the Sync tab).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<ScanRegion>,
+    /// Per-character regions, for clients whose layout differs.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub regions: std::collections::HashMap<String, ScanRegion>,
+}
+
+impl LocalScanSettings {
+    /// Where to look in `character`'s client.
+    #[cfg_attr(not(unix), allow(dead_code))] // only the Wayland grabber crops
+    pub fn region_for(&self, character: &str) -> Option<ScanRegion> {
+        self.regions.get(character).copied().or(self.region)
+    }
 }
 
 /// `[sync]` table: what the Sync tab copies from the main.
@@ -561,6 +620,7 @@ impl Config {
             main_character: None,
             eve_settings_dir: None,
             sync: SyncSettings::default(),
+            local_scan: LocalScanSettings::default(),
         }
     }
 
@@ -613,6 +673,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scan_region_scales_and_clips_to_the_frame() {
+        let r = ScanRegion {
+            x: 10,
+            y: 100,
+            width: 20,
+            height: 300,
+            client: Some([1280, 720]),
+        };
+        // Same size: as is. Twice the pixels (UI scale 2): doubled.
+        assert_eq!(r.in_frame(1280, 720), Some((10, 100, 20, 300)));
+        assert_eq!(r.in_frame(2560, 1440), Some((20, 200, 40, 600)));
+        // A smaller frame clips the bottom.
+        let raw = ScanRegion { client: None, ..r };
+        assert_eq!(raw.in_frame(1280, 250), Some((10, 100, 20, 150)));
+        assert_eq!(raw.in_frame(5, 720), None);
+    }
+
+    #[test]
     fn test_eve_height_adjusted_with_panel() {
         let config = Config {
             display_width: 1920,
@@ -631,6 +709,7 @@ mod tests {
             main_character: None,
             eve_settings_dir: None,
             sync: SyncSettings::default(),
+            local_scan: LocalScanSettings::default(),
             eve_width: 1000,
             eve_height: 1080,
             enable_mouse_buttons: true,
@@ -681,6 +760,7 @@ mod tests {
             main_character: None,
             eve_settings_dir: None,
             sync: SyncSettings::default(),
+            local_scan: LocalScanSettings::default(),
             eve_width: 1000,
             eve_height: 1080,
             enable_mouse_buttons: true,
@@ -730,6 +810,7 @@ mod tests {
             main_character: None,
             eve_settings_dir: None,
             sync: SyncSettings::default(),
+            local_scan: LocalScanSettings::default(),
             eve_width: 4147,
             eve_height: 2160,
             enable_mouse_buttons: true,

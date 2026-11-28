@@ -28,6 +28,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 ico = "0.3"
 
 [dependencies]
+# Local scan: frame crops and snapshot PNGs (same version as the build
+# dependency, so nothing new to fetch).
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"
