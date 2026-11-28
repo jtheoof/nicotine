@@ -5,9 +5,11 @@
 use super::marshal::{self, canon, Error, Key, Node};
 
 /// Paths of settings to keep from the target: a group, then keys (shell
-/// patterns), each level inside the previous one's value. These hold item
-/// IDs of the target's own ships, modules and drones, so the source's
-/// don't apply to it.
+/// patterns), each level inside the previous one's value. They belong to
+/// the character rather than to the UI layout: many hold item IDs of its
+/// own ships, modules, drones and containers, so the source's don't apply
+/// to it, and the rest are its piloting habits and what it is doing (the
+/// first [`SCRIPT_KEEP`] are what `eve-settings-merge` keeps).
 pub const KEEP: &[&[&str]] = &[
     // Account file (core_user)
     &["ui", "slotOrder"], // module positions in the ship HUD, per ship
@@ -18,17 +20,54 @@ pub const KEEP: &[&[&str]] = &[
     &["autorepeat"],                      // auto-repeat of each module
     &["autoreload"],                      // auto-reload of each module
     &["ui", "listgroups", "dronegroups"], // drone window: bay/space groups open or closed
+    // Default orbit, keep-at-range and warp-to distances
+    // (defaultTypeOrbitDist, defaultTypeKeepAtRangeDist,
+    // defaultTypeWarpToDist), per ship type (0: any).
+    &["ui", "defaultType*Dist"],
+    // Ships and inventory
+    &["unseenInventoryItems"],  // "new" markers, per cargo hold and hangar
+    &["ui", "fittingInvCombo"], // fitting window inventory
+    &["ui", "containerSortIconsBy_fittingInv_*"], // per ship
+    &["ui", "invTreeViewEntryToggle_*"], // inventory tree: what's expanded
+    &["ui", "invLastOpenContainerData_*"], // inventory: last open container
+    // What the character is doing
+    &["ui", "autopilot_waypoints"], // route
+    &["ui", "fleetReconnect"],      // fleet to rejoin after a crash
+    &["notifications", "lastSeenNotification*"],
+    &["ui", "mail_lastnotification"],
+    &["ui", "*_last_update"], // cached asset, contract, market, PLEX values
+    &["ui", "*_requires_update"],
+    &["ui", "assets_value"],
+    &["ui", "contract_value"],
+    &["ui", "market_value"],
+    &["ui", "plex_value"],
+    &["ui", "industry_*"], // job inputs, runs, outputs, paying account
+    &["ui", "tracked_opportunities_*"], // agency: tracked sites and missions
+    // The selected tab of each window stack (intel channels, chat,
+    // inventory: numbered) and of the main chat window, as a position and
+    // a name. Tab order can differ between clients, so a copied position
+    // can open another channel; each client keeps its own.
+    &["tabgroups", "[0-9]*"],
+    &["tabgroups", "ChatWindowStack*"],
 ];
 
-/// Shell-style match with `*` and `?` (all KEEP uses), case-sensitive.
+/// How many of [`KEEP`]'s paths the Python `eve-settings-merge` keeps.
+#[cfg(test)]
+pub const SCRIPT_KEEP: usize = 7;
+
+/// Shell-style match with `*`, `?` and `[...]` classes of characters and
+/// ranges (all KEEP uses), case-sensitive.
 fn glob(pattern: &str, s: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = s.chars().collect();
     let (mut pi, mut ti) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
+        if let Some(next) = (pi < p.len() && p[pi] != '*')
+            .then(|| one_char(&p, pi, t[ti]))
+            .flatten()
+        {
+            pi = next;
             ti += 1;
         } else if pi < p.len() && p[pi] == '*' {
             star = Some((pi, ti));
@@ -42,6 +81,33 @@ fn glob(pattern: &str, s: &str) -> bool {
         }
     }
     p[pi..].iter().all(|&c| c == '*')
+}
+
+/// Whether the one-character pattern at `p[pi]` (a character, `?` or a
+/// `[...]` class) matches `c`; the index after it if so.
+fn one_char(p: &[char], pi: usize, c: char) -> Option<usize> {
+    match p[pi] {
+        '?' => Some(pi + 1),
+        '[' => {
+            let Some(len) = p[pi + 1..].iter().position(|&x| x == ']') else {
+                return (c == '[').then_some(pi + 1);
+            };
+            let class = &p[pi + 1..pi + 1 + len];
+            let mut i = 0;
+            let mut hit = false;
+            while i < class.len() {
+                if i + 2 < class.len() && class[i + 1] == '-' {
+                    hit |= (class[i]..=class[i + 2]).contains(&c);
+                    i += 3;
+                } else {
+                    hit |= class[i] == c;
+                    i += 1;
+                }
+            }
+            hit.then_some(pi + len + 2)
+        }
+        x => (x == c).then_some(pi + 1),
+    }
 }
 
 fn matches(node: &Node, pattern: &str) -> bool {
@@ -137,13 +203,18 @@ pub struct Merged {
 /// `src` with the settings in [`KEEP`] taken from `tgt` (or left out if
 /// `tgt` has none).
 pub fn merge(src: &[u8], tgt: &[u8]) -> Result<Merged, Error> {
+    merge_keeping(src, tgt, KEEP)
+}
+
+/// [`merge`], keeping the settings in `keep` instead.
+pub fn merge_keeping(src: &[u8], tgt: &[u8], keep: &[&[&str]]) -> Result<Merged, Error> {
     let (Node::Dict(mut items), Node::Dict(tgt)) = (marshal::load(src)?, marshal::load(tgt)?)
     else {
         return Err(Error("unexpected settings layout".into()));
     };
     let mut kept = Vec::new();
-    for path in KEEP {
-        items = keep(&items, Some(&tgt), path, &[], &mut kept);
+    for path in keep {
+        items = self::keep(&items, Some(&tgt), path, &[], &mut kept);
     }
     let data = marshal::dump_checked(&Node::Dict(items), "merged")?;
     Ok(Merged {
@@ -432,6 +503,13 @@ mod tests {
         assert!(glob("slotOrder", "slotOrder"));
         assert!(!glob("slotOrder", "slotOrders"));
         assert!(glob("a?c", "abc"));
+        // Window stacks are numbered.
+        assert!(glob("[0-9]*", "34"));
+        assert!(glob("[0-9]*", "505_names"));
+        assert!(!glob("[0-9]*", "overviewTabs"));
+        assert!(!glob("[0-9]*", ""));
+        assert!(glob("a[bc]d", "acd"));
+        assert!(!glob("a[bc]d", "aed"));
     }
 
     #[test]
@@ -495,6 +573,110 @@ mod tests {
         assert_eq!(get(ui, "theme"), Some(&setting(s("dark"))));
         assert!(out.kept.contains(&"ui/slotOrder".to_string()));
         assert!(out.kept.contains(&"ui/listgroups/dronegroups".to_string()));
+    }
+
+    #[test]
+    fn keeps_the_targets_default_distances() {
+        let dists = |orbit, keep| {
+            dict(vec![(
+                s("ui"),
+                dict(vec![
+                    (
+                        s("defaultTypeOrbitDist"),
+                        setting(dict(vec![(i(0), i(orbit))])),
+                    ),
+                    (
+                        s("defaultTypeKeepAtRangeDist"),
+                        setting(dict(vec![(i(0), i(keep))])),
+                    ),
+                    (
+                        s("theme"),
+                        setting(s(if orbit == 5000 { "dark" } else { "light" })),
+                    ),
+                ]),
+            )])
+        };
+        let (src, tgt) = (dists(5000, 1000), dists(7500, 2500));
+        let out = merge(&marshal::dump(&src), &marshal::dump(&tgt)).unwrap();
+        let root = marshal::load(&out.data).unwrap();
+        let (ui, tgt_ui) = (get(&root, "ui").unwrap(), get(&tgt, "ui").unwrap());
+        for key in ["defaultTypeOrbitDist", "defaultTypeKeepAtRangeDist"] {
+            assert_eq!(get(ui, key), get(tgt_ui, key), "{key}");
+        }
+        assert_eq!(get(ui, "theme"), Some(&setting(s("dark"))));
+    }
+
+    #[test]
+    fn keeps_the_targets_inventory_and_activity() {
+        let char_file = |n| {
+            dict(vec![
+                (
+                    s("ui"),
+                    dict(vec![
+                        (s("autopilot_waypoints"), setting(i(n))),
+                        (s("invTreeViewEntryToggle_StationShips"), setting(i(n))),
+                        (s("industry_b:1135_a:1_runs"), setting(i(n))),
+                        (s("market_value"), setting(i(n))),
+                        (s("shipuialigntop"), setting(i(n))),
+                    ]),
+                ),
+                (
+                    s("notifications"),
+                    dict(vec![(s("lastSeenNotificationId"), setting(i(n)))]),
+                ),
+                (
+                    s("unseenInventoryItems"),
+                    dict(vec![(s("ShipCargo_1"), setting(i(n)))]),
+                ),
+            ])
+        };
+        let (src, tgt) = (char_file(1), char_file(2));
+        let out = merge(&marshal::dump(&src), &marshal::dump(&tgt)).unwrap();
+        let root = marshal::load(&out.data).unwrap();
+        let (ui, tgt_ui) = (get(&root, "ui").unwrap(), get(&tgt, "ui").unwrap());
+        for key in [
+            "autopilot_waypoints",
+            "invTreeViewEntryToggle_StationShips",
+            "industry_b:1135_a:1_runs",
+            "market_value",
+        ] {
+            assert_eq!(get(ui, key), get(tgt_ui, key), "{key}");
+        }
+        for group in ["notifications", "unseenInventoryItems"] {
+            assert_eq!(get(&root, group), get(&tgt, group), "{group}");
+        }
+        // The ship HUD's options are layout: synced.
+        assert_eq!(get(ui, "shipuialigntop"), Some(&setting(i(1))));
+    }
+
+    #[test]
+    fn keeps_the_targets_selected_stack_tabs() {
+        let tabs = |intel, chat, overview| {
+            dict(vec![(
+                s("tabgroups"),
+                dict(vec![
+                    (s("34"), setting(i(intel))),
+                    (
+                        s("34_names"),
+                        setting(s(if intel == 0 { "wc.Dek" } else { "wc.Vale" })),
+                    ),
+                    (s("ChatWindowStack"), setting(i(chat))),
+                    (s("overviewTabs"), setting(i(overview))),
+                ]),
+            )])
+        };
+        let (src, tgt) = (tabs(0, 2, 1), tabs(1, 4, 3));
+        let out = merge(&marshal::dump(&src), &marshal::dump(&tgt)).unwrap();
+        let root = marshal::load(&out.data).unwrap();
+        let (got, want) = (
+            get(&root, "tabgroups").unwrap(),
+            get(&tgt, "tabgroups").unwrap(),
+        );
+        for key in ["34", "34_names", "ChatWindowStack"] {
+            assert_eq!(get(got, key), get(want, key), "{key}");
+        }
+        // The overview is layout: synced.
+        assert_eq!(get(got, "overviewTabs"), Some(&setting(i(1))));
     }
 
     #[test]
