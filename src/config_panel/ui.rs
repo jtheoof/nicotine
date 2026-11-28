@@ -15,7 +15,7 @@ use super::{
 };
 
 // Theme colours by role (see `crate::theme::PanelPalette`).
-fn accent() -> Color {
+pub(super) fn accent() -> Color {
     color(palette().accent)
 }
 fn on_accent() -> Color {
@@ -27,18 +27,21 @@ fn bg() -> Color {
 fn surface() -> Color {
     color(palette().surface)
 }
-fn ink() -> Color {
+pub(super) fn ink() -> Color {
     color(palette().text)
 }
-fn subtle() -> Color {
+pub(super) fn subtle() -> Color {
     color(palette().subtle)
 }
-fn success() -> Color {
+pub(super) fn success() -> Color {
     color(palette().success)
+}
+pub(super) fn danger() -> Color {
+    color(palette().danger)
 }
 
 const LOGO_FONT: Font = Font::with_name("Marlboro");
-const BOLD: Font = Font {
+pub(super) const BOLD: Font = Font {
     weight: iced::font::Weight::Bold,
     ..Font::with_name("JetBrains Mono")
 };
@@ -124,6 +127,7 @@ pub(super) fn tab_sidebar(panel: &Panel) -> Element<'_, Message> {
             panel.active_tab == Tab::Characters
         ),
         tab_button("Hotkeys", Tab::Hotkeys, panel.active_tab == Tab::Hotkeys),
+        tab_button("Sync", Tab::Sync, panel.active_tab == Tab::Sync),
     ]
     .spacing(4);
 
@@ -176,6 +180,7 @@ pub(super) fn tab_content(panel: &Panel) -> Element<'_, Message> {
         .into(),
         Tab::Characters => characters_section(panel),
         Tab::Hotkeys => hotkeys_section(panel),
+        Tab::Sync => super::sync_tab::view(panel),
     };
     container(inner)
         .padding([12, 16])
@@ -183,7 +188,7 @@ pub(super) fn tab_content(panel: &Panel) -> Element<'_, Message> {
         .into()
 }
 
-fn section_header(label: &'static str) -> Element<'static, Message> {
+pub(super) fn section_header(label: &'static str) -> Element<'static, Message> {
     column![
         text(label).size(SECTION_SIZE).color(accent()).font(BOLD),
         divider(),
@@ -199,7 +204,7 @@ fn divider() -> Element<'static, Message> {
         .into()
 }
 
-fn caption(s: &'static str) -> Element<'static, Message> {
+pub(super) fn caption(s: &'static str) -> Element<'static, Message> {
     text(s).size(CAPTION_SIZE).color(ink()).into()
 }
 
@@ -351,6 +356,13 @@ fn characters_section(panel: &Panel) -> Element<'_, Message> {
             text_input("character name", name)
                 .on_input(move |s| Message::CharacterNameChanged(i, s))
                 .width(Length::Fill),
+            {
+                let is_main = panel.config.main_character.as_deref() == Some(name.as_str());
+                let n = name.clone();
+                checkbox(is_main)
+                    .label("main")
+                    .on_toggle(move |v| Message::MainToggled(n.clone(), v))
+            },
             button(text("↑")).on_press(Message::MoveCharacterUp(i)),
             button(text("↓")).on_press(Message::MoveCharacterDown(i)),
             button(text("✕")).on_press(Message::RemoveCharacter(i)),
@@ -399,6 +411,16 @@ fn characters_section(panel: &Panel) -> Element<'_, Message> {
             let n = name.clone();
             row2 = row2.push(button(text("✕")).on_press(Message::ClearCharacterHotkey(n)));
         }
+        // Its account and launcher settings profile, for the Sync tab.
+        let account = match panel.sync.accounts.of(name) {
+            Some(a) => format!("account {} · profile {}", a.label(), a.profile_name()),
+            None => "no account".to_string(),
+        };
+        row2 = row2.push(Space::new().width(Length::Fill)).push(
+            text(account)
+                .size(CAPTION_SIZE)
+                .color(Color { a: 0.65, ..ink() }),
+        );
 
         let is_dragged = panel.dragging == Some(i);
         let is_target = panel.dragging.is_some() && panel.drag_hover == Some(i) && !is_dragged;

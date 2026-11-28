@@ -26,6 +26,7 @@ High-performance EVE Online multiboxing tool for Linux (X11 & Wayland) and Windo
 - **Multi-compositor support** — X11, KDE Plasma (Wayland), Sway, Hyprland, GNOME (Wayland; auto-stack excepted)
 - **Minimize inactive clients** — optional, reduces resource usage when cycling away
 - **System tray** — optional: closing the panel keeps Nicotine running behind a tray icon (Open, show/hide previews, restack, quit)
+- **Settings sync** — copy a main character's EVE settings to its alts (keeping each alt's own ship and drone setup), and graphics between launcher settings profiles
 
 ## Roadmap
 - Comprehensive documentation
@@ -179,7 +180,7 @@ sudo evtest /dev/input/eventX # Replace X with the correct event number i.e even
 
 ### Config Panel & Previews
 
-`nicotine start` opens the config panel and spawns one preview window per running EVE client. The panel has four sections: **Display Mode** (Previews vs List), **Cycle Order** (character list + per-character jump hotkeys), **Keyboard Hotkeys**, and **Preview Windows** (size sliders, show/hide toggle). Changes apply live; saves debounce to disk.
+`nicotine start` opens the config panel and spawns one preview window per running EVE client. The panel has four tabs: **Display** (display mode, preview windows, system tray), **Characters** (cycle order, per-character jump hotkeys, the main character), **Hotkeys**, and **Sync** (settings sync between characters, see below). Changes apply live; saves debounce to disk.
 
 Previews and the list window:
 - **Left-click-drag** to reposition; edges snap to adjacent windows
@@ -187,6 +188,17 @@ Previews and the list window:
 - **Lock positions** in the panel to freeze the layout during play
 
 With **Keep running in the tray** on (Display tab → System Tray), closing the panel leaves Nicotine running behind a tray icon; click the icon to reopen the panel, or right-click it to show/hide previews, restack or quit. **Start hidden in the tray** skips the panel at launch, which suits autostart. On Linux the icon needs a StatusNotifierItem tray: KDE Plasma, waybar's `tray` module (Hyprland, Sway), or GNOME with the AppIndicator extension. Without one, closing the panel quits as usual.
+
+#### Settings sync
+
+Tick **main** on a character in the Characters tab, then use the **Sync** tab to copy its settings to the other characters in the cycle list:
+
+- **Character settings** (`core_char_<id>.dat`: windows, overview, UI layout) go to each character; **account settings** (`core_user_<id>.dat`: keybinds, general settings, overview presets) go to each account, shared by its characters.
+- Each account runs with a **launcher settings profile** (a `settings_<profile>` folder with its own copy of both files and its own graphics). Accounts, their characters and profiles are listed under **Accounts**: EVE's files can't tell which account a character is on, so **Detect account** watches one client session to find out (or add characters by hand, or import `eve-copy-settings`' accounts file).
+- Each target keeps its own ship HUD module positions, weapon groups, drone groups and module auto-repeat (they hold item IDs of its own ships and modules) unless **Copy everything** is ticked. **Fix overview filter names** first unescapes names EVE saved with escaped tags (`&lt;color=…&gt;` shown as text) in the main's own files.
+- **Graphics Profiles** copies the graphics settings (the `device` section of `core_public__.yaml`) from one profile to another, e.g. full graphics for the main and a low-graphics profile for alts.
+
+**Preview** shows every change before anything is written. With **Sync after Stop EVE clients** ticked, the tray's **Stop EVE clients** (or the Sync tab's button) syncs on its own once every client has closed, with the choices last made in the Sync tab and no preview, and reports the result in a desktop notification (Linux). **Apply** is disabled while any EVE client runs (EVE rewrites its settings when it exits). Replaced files are backed up under `~/.local/state/nicotine/settings-backups/<time>/` (`%LOCALAPPDATA%\nicotine\settings-backups` on Windows), and **Undo** puts them back. The settings are found in the Steam Proton prefix on Linux and under `%LOCALAPPDATA%\CCP\EVE` on Windows; another folder can be set in the Sync tab.
 
 ## Configuration
 

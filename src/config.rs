@@ -224,6 +224,74 @@ pub struct Config {
     /// window (e.g. for autostart).
     #[serde(default)]
     pub start_in_tray: bool,
+    /// The character whose settings the Sync tab copies to the others
+    /// (the "main" box in the Characters tab).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_character: Option<String>,
+    /// EVE's settings folder (`<install>_tq_tranquility`, holding the
+    /// `settings_<profile>` folders) for the Sync tab. Unset: found
+    /// automatically (the Proton prefix on Linux, %LOCALAPPDATA% on
+    /// Windows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eve_settings_dir: Option<PathBuf>,
+    /// The Sync tab's choices, kept so "sync after Stop EVE clients" can
+    /// run them with no one at the panel.
+    #[serde(default)]
+    pub sync: SyncSettings,
+}
+
+/// `[sync]` table: what the Sync tab copies from the main.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncSettings {
+    /// Sync automatically once every client has closed after Nicotine's
+    /// "Stop EVE clients" (tray menu or Sync tab).
+    #[serde(default)]
+    pub after_stop: bool,
+    /// "both", "char-only" (windows, overview, UI layout) or "user-only"
+    /// (keybinds, general settings).
+    #[serde(default)]
+    pub what: crate::eve_settings::sync::What,
+    /// Copy whole files, also the ship and drone setup each target
+    /// normally keeps.
+    #[serde(default)]
+    pub full: bool,
+    /// First unescape overview filter names saved with escaped tags in
+    /// the main's own files.
+    #[serde(default = "default_true")]
+    pub fix_tags: bool,
+    /// Cycle-list characters not synced to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip: Vec<String>,
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        SyncSettings {
+            after_stop: false,
+            what: Default::default(),
+            full: false,
+            fix_tags: true,
+            skip: Vec::new(),
+        }
+    }
+}
+
+impl SyncSettings {
+    pub fn skips(&self, name: &str) -> bool {
+        self.skip.iter().any(|s| s.eq_ignore_ascii_case(name))
+    }
+
+    pub fn options(&self) -> crate::eve_settings::sync::Options {
+        crate::eve_settings::sync::Options {
+            what: self.what,
+            full: self.full,
+            fix_tags: self.fix_tags,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// `[preview_colors]` table: optional "#RRGGBB" overrides for the preview
@@ -385,7 +453,7 @@ impl Config {
     /// env var — so env-overriding APPDATA alone doesn't isolate.
     /// The override IS the full directory (no implicit `nicotine`
     /// subdir suffix), matching the value the test fixture provides.
-    fn config_dir() -> PathBuf {
+    pub(crate) fn config_dir() -> PathBuf {
         if let Ok(dir) = std::env::var("NICOTINE_CONFIG_DIR") {
             return PathBuf::from(dir);
         }
@@ -490,6 +558,9 @@ impl Config {
             preview_output: None,
             close_to_tray: false,
             start_in_tray: false,
+            main_character: None,
+            eve_settings_dir: None,
+            sync: SyncSettings::default(),
         }
     }
 
@@ -557,6 +628,9 @@ mod tests {
             preview_output: None,
             close_to_tray: false,
             start_in_tray: false,
+            main_character: None,
+            eve_settings_dir: None,
+            sync: SyncSettings::default(),
             eve_width: 1000,
             eve_height: 1080,
             enable_mouse_buttons: true,
@@ -604,6 +678,9 @@ mod tests {
             preview_output: None,
             close_to_tray: false,
             start_in_tray: false,
+            main_character: None,
+            eve_settings_dir: None,
+            sync: SyncSettings::default(),
             eve_width: 1000,
             eve_height: 1080,
             enable_mouse_buttons: true,
@@ -650,6 +727,9 @@ mod tests {
             preview_output: None,
             close_to_tray: false,
             start_in_tray: false,
+            main_character: None,
+            eve_settings_dir: None,
+            sync: SyncSettings::default(),
             eve_width: 4147,
             eve_height: 2160,
             enable_mouse_buttons: true,
@@ -742,5 +822,35 @@ mod tests {
         // Saved back under the new name.
         let saved = toml::to_string_pretty(&config).unwrap();
         assert!(saved.contains("theme = \"nord\"") && !saved.contains("preview_theme"));
+    }
+
+    #[test]
+    fn sync_settings_round_trip() {
+        let mut config = Config::build_default(2560, 1440);
+        config.main_character = Some("Main".into());
+        config.sync = SyncSettings {
+            after_stop: true,
+            what: crate::eve_settings::sync::What::CharOnly,
+            full: true,
+            fix_tags: false,
+            skip: vec!["Alt Two".into()],
+        };
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(
+            text.contains("[sync]") && text.contains("what = \"char-only\""),
+            "{text}"
+        );
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.sync, config.sync);
+        assert!(back.sync.skips("alt two"));
+        assert_eq!(back.main_character.as_deref(), Some("Main"));
+
+        // An older config without [sync] gets the defaults: fix tags on,
+        // nothing automatic.
+        let mut table: toml::Table = toml::from_str(&text).unwrap();
+        table.remove("sync");
+        let old: Config = toml::from_str(&toml::to_string(&table).unwrap()).unwrap();
+        assert_eq!(old.sync, SyncSettings::default());
+        assert!(old.sync.fix_tags && !old.sync.after_stop);
     }
 }

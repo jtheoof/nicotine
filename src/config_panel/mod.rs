@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod sync_tab;
 mod ui;
 
 /// After any config edit we wait this long with no further edits before
@@ -52,6 +53,7 @@ pub(super) enum Tab {
     Display,
     Characters,
     Hotkeys,
+    Sync,
 }
 
 /// A slider whose value can also be typed into its readout. Centralizes the
@@ -250,6 +252,8 @@ pub(super) struct Panel {
     pub tray: Option<crate::tray::Tray>,
     /// Why the tray icon couldn't be shown, for the panel to explain.
     pub tray_error: Option<String>,
+    /// The Sync tab: settings sync between characters.
+    pub sync: sync_tab::SyncTab,
 }
 
 impl Panel {
@@ -270,6 +274,7 @@ impl Panel {
         );
         slider_text.insert(SliderField::PreviewSize, config.preview_width.to_string());
         let aspect_ratio = aspect_ratio_of(config.preview_width, config.preview_height);
+        let sync = sync_tab::SyncTab::new(&config);
 
         // Hide Restack where it can't work. Only GNOME Wayland blocks
         // window positioning; everything else (Windows, X11, KWin, Sway,
@@ -300,6 +305,7 @@ impl Panel {
             window: None,
             tray: None,
             tray_error: None,
+            sync,
         }
     }
 
@@ -485,6 +491,9 @@ pub(super) enum Message {
     StartInTrayToggled(bool),
     /// A request from outside the runtime (tray menu), via `panel_bridge`.
     Ui(crate::panel_bridge::UiRequest),
+    /// The "main" box of a character: the one the Sync tab copies from.
+    MainToggled(String, bool),
+    Sync(sync_tab::SyncMsg),
 }
 
 fn update(panel: &mut Panel, message: Message) -> Task<Message> {
@@ -523,6 +532,10 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         }
         Message::CharacterNameChanged(i, name) => {
             if let Some(slot) = panel.config.characters.get_mut(i) {
+                // The main follows its rename.
+                if panel.config.main_character.as_deref() == Some(slot.as_str()) {
+                    panel.config.main_character = Some(name.clone());
+                }
                 *slot = name;
                 panel.touch();
             }
@@ -543,6 +556,9 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             if i < panel.config.characters.len() {
                 let name = panel.config.characters.remove(i);
                 panel.config.character_hotkeys.remove(&name);
+                if panel.config.main_character.as_deref() == Some(name.as_str()) {
+                    panel.config.main_character = None;
+                }
                 panel.touch();
             }
         }
@@ -610,7 +626,16 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         }
         Message::TabSelected(tab) => {
             panel.active_tab = tab;
+            if tab == Tab::Sync {
+                // The files may have changed since: EVE saves on exit.
+                panel.sync.rescan(&panel.config);
+            }
         }
+        Message::MainToggled(name, on) => {
+            panel.config.main_character = on.then_some(name);
+            panel.touch();
+        }
+        Message::Sync(m) => sync_tab::update(panel, m),
         Message::GrabRow(i) => {
             panel.dragging = Some(i);
             panel.drag_hover = Some(i);
@@ -807,6 +832,9 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                     panel.flush_pending_save();
                     return iced::exit();
                 }
+                UiRequest::ClientsStopping => {
+                    sync_tab::update(panel, sync_tab::SyncMsg::ClientsStopping);
+                }
             }
         }
     }
@@ -893,6 +921,14 @@ fn subscription(panel: &Panel) -> Subscription<Message> {
     // Save-on-close: flush a just-made resize the debounce hasn't written yet.
     // Paired with `exit_on_close_request: false` in `window_settings`.
     subs.push(iced::window::close_requests().map(Message::CloseRequested));
+    // Running EVE clients, for the Sync tab's Apply gate, Detect and
+    // sync after stop.
+    if panel.active_tab == Tab::Sync || panel.sync.watching() {
+        subs.push(
+            iced::time::every(Duration::from_secs(1))
+                .map(|_| Message::Sync(sync_tab::SyncMsg::ClientsPoll)),
+        );
+    }
     // Tray menu requests (see `panel_bridge`).
     subs.push(Subscription::run(crate::panel_bridge::requests).map(Message::Ui));
     Subscription::batch(subs)

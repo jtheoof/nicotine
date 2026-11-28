@@ -84,6 +84,23 @@ pub fn pid_is_eve_client(pid: u32) -> bool {
     }
 }
 
+/// Windows: pids of every running EVE client (`exefile.exe`), whether or
+/// not it has a window yet.
+#[cfg(windows)]
+pub fn running_client_pids() -> Vec<u32> {
+    use windows::Win32::System::ProcessStatus::EnumProcesses;
+    let mut pids = vec![0u32; 4096];
+    let mut needed = 0u32;
+    let size = (pids.len() * std::mem::size_of::<u32>()) as u32;
+    if unsafe { EnumProcesses(pids.as_mut_ptr(), size, &mut needed) }.is_err() {
+        return Vec::new();
+    }
+    pids.truncate(needed as usize / std::mem::size_of::<u32>());
+    pids.into_iter()
+        .filter(|&pid| pid != 0 && pid_is_eve_client(pid))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

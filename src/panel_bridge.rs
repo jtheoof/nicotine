@@ -18,6 +18,10 @@ pub enum UiRequest {
     TogglePreviews,
     /// Quit Nicotine.
     Quit,
+    /// "Stop EVE clients" was sent from the tray: the Sync tab may sync
+    /// once they have all closed. (Only the Linux tray has that entry.)
+    #[cfg_attr(windows, allow(dead_code))]
+    ClientsStopping,
 }
 
 static SENDER: OnceLock<mpsc::UnboundedSender<UiRequest>> = OnceLock::new();
