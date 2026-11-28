@@ -840,8 +840,11 @@ fn copy_section(panel: &Panel) -> Element<'_, Message> {
     col = col.push(
         checkbox(config.sync.full)
             .label(
-                "Copy everything: also ship HUD module positions, weapon groups, drone groups \
-                 and module auto-repeat (normally each character keeps its own)",
+                "Copy everything, even what belongs to each character (normally each keeps \
+                 its own): its ships' HUD module positions, weapon and drone groups, module \
+                 auto-repeat, default orbit, keep-at-range and warp-to distances, inventory state, \
+                 selected chat and intel tabs, autopilot route, read notifications, industry \
+                 jobs and tracked opportunities",
             )
             .on_toggle(|v| msg(SyncMsg::FullToggled(v))),
     );

@@ -87,7 +87,12 @@ fn parity_with_python() {
                 }
                 let _ = std::fs::remove_file(&out);
                 let (ok, stdout) = python(&script, &[src, tgt, &out]);
-                let rust = merge::merge(&src_data, &std::fs::read(tgt).unwrap());
+                // Nicotine keeps more than the script: compare the script's part.
+                let rust = merge::merge_keeping(
+                    &src_data,
+                    &std::fs::read(tgt).unwrap(),
+                    &merge::KEEP[..merge::SCRIPT_KEEP],
+                );
                 assert_eq!(
                     ok,
                     rust.is_ok(),
