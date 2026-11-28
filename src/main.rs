@@ -14,6 +14,7 @@ mod cycle_state;
 mod daemon;
 mod eve_settings;
 mod ipc;
+mod local_scan;
 mod lock;
 mod notify;
 mod panel_bridge;
@@ -445,6 +446,17 @@ fn main() -> Result<()> {
             lock::with_cycle_lock(|| run_cycle_direct(&config, CycleOp::Backward))?;
         }
 
+        "local-scan-snapshot" => match ipc::request("local-scan-snapshot") {
+            Ok(reply) if reply == "ok" => {
+                println!("Saving every EVE client's next frame for the Local scanner;");
+                println!("the daemon log says where (usually ~/.local/state/nicotine/local-scan).");
+            }
+            Ok(_) => println!(
+                "The Local scanner isn't capturing: set `enabled = true` under [local_scan] in config.toml"
+            ),
+            Err(e) => println!("Nicotine isn't running ({e})"),
+        },
+
         "stop" => {
             println!("Stopping Nicotine...");
             stop_command();
@@ -497,6 +509,7 @@ fn main() -> Result<()> {
                 println!("Advanced:");
                 println!("  nicotine daemon        - Start daemon only (headless)");
                 println!("  nicotine list          - Print detected EVE clients (diagnostic)");
+                println!("  nicotine local-scan-snapshot - Save each client's frame for the Local scanner");
                 println!(
                     "  nicotine active        - Print currently-focused EVE client (diagnostic)"
                 );

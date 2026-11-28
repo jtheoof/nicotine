@@ -22,6 +22,9 @@ pub enum Command {
     /// Close every EVE client window; on Linux, SIGTERM any client still
     /// running after `STOP_CLIENTS_GRACE`.
     StopClients,
+    /// Save every client's next frame for the Local scanner; replies
+    /// "ok", or "off" when the scanner isn't capturing.
+    LocalScanSnapshot,
     /// Show the config panel; replies "ok" when a panel in this process
     /// took the request, "no-panel" when the daemon runs headless.
     Show,
@@ -37,6 +40,7 @@ impl Command {
             "refresh" => Some(Command::Refresh),
             "stack" => Some(Command::Stack),
             "stop-clients" => Some(Command::StopClients),
+            "local-scan-snapshot" => Some(Command::LocalScanSnapshot),
             "show" => Some(Command::Show),
             "quit" => Some(Command::Quit),
             _ => {
@@ -131,6 +135,10 @@ impl Daemon {
 
         // Spawn platform-specific input listeners.
         self.spawn_input_listeners();
+
+        // Watch the Local member lists (follows the Local chat logs even
+        // while the scan is off, to know where everyone is).
+        crate::local_scan::spawn(&self.config);
 
         // Refresh window list AND character order periodically in
         // background. Re-reading config.toml on every tick means edits
@@ -426,6 +434,14 @@ impl Daemon {
                     }
                 }
                 Command::StopClients => self.stop_clients(),
+                Command::LocalScanSnapshot => {
+                    let reply = if crate::local_scan::request_snapshot() {
+                        "ok"
+                    } else {
+                        "off"
+                    };
+                    writeln!(reader.get_mut(), "{reply}")?;
+                }
                 Command::Show => {
                     let shown = crate::panel_bridge::request(crate::panel_bridge::UiRequest::Open);
                     let reply = if shown { "ok" } else { "no-panel" };

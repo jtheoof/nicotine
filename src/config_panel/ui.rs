@@ -128,6 +128,7 @@ pub(super) fn tab_sidebar(panel: &Panel) -> Element<'_, Message> {
         ),
         tab_button("Hotkeys", Tab::Hotkeys, panel.active_tab == Tab::Hotkeys),
         tab_button("Sync", Tab::Sync, panel.active_tab == Tab::Sync),
+        tab_button("Local", Tab::Local, panel.active_tab == Tab::Local),
     ]
     .spacing(4);
 
@@ -181,6 +182,7 @@ pub(super) fn tab_content(panel: &Panel) -> Element<'_, Message> {
         Tab::Characters => characters_section(panel),
         Tab::Hotkeys => hotkeys_section(panel),
         Tab::Sync => super::sync_tab::view(panel),
+        Tab::Local => super::local_tab::view(panel),
     };
     container(inner)
         .padding([12, 16])
