@@ -1,10 +1,13 @@
-//! Byte-for-byte parity with the Python `eve-settings-merge`, on real
-//! settings files. Ignored by default (it needs the script and real
-//! files, which are never committed). Run with:
+//! Byte-for-byte parity with the Python `eve-settings-merge` this was
+//! ported from, on real settings files. Ignored by default (it needs the
+//! script and real files, which are never committed). The script left
+//! the dotfiles once Nicotine replaced it; take it from their history,
+//! then run with:
 //!
 //! ```sh
+//! git -C ~/.dotfiles show 94de7da:.local/bin/eve-settings-merge > <scratch dir>/eve-settings-merge
 //! EVE_PARITY_DIRS=<settings_Default>:<settings_Potato> \
-//! EVE_PARITY_MERGE=~/.local/bin/eve-settings-merge \
+//! EVE_PARITY_MERGE=<scratch dir>/eve-settings-merge \
 //! EVE_PARITY_OUT=<scratch dir> \
 //!   cargo test parity -- --ignored --nocapture
 //! ```

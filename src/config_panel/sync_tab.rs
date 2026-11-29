@@ -72,7 +72,6 @@ pub enum SyncMsg {
     AccountAddCharacter(u64, String),
     CharacterUnassign(String),
     MapAccount(u64),
-    ImportLegacy,
 }
 
 pub enum DetectState {
@@ -474,19 +473,6 @@ pub(super) fn update(panel: &mut Panel, msg: SyncMsg) {
                 }
             }
             s.accounts_changed();
-        }
-        SyncMsg::ImportLegacy => {
-            let imported = Accounts::legacy_path()
-                .ok_or_else(|| "no eve-copy-settings accounts file".to_string())
-                .and_then(|p| std::fs::read_to_string(&p).map_err(|e| e.to_string()))
-                .and_then(|t| Accounts::parse_legacy(&t));
-            match imported {
-                Ok(a) => {
-                    s.accounts.import(a);
-                    s.accounts_changed();
-                }
-                Err(e) => s.accounts_error = Some(format!("Import failed: {e}")),
-            }
         }
     }
 }
@@ -1127,15 +1113,10 @@ fn accounts_section(panel: &Panel) -> Element<'_, Message> {
         }
     }
 
-    let mut buttons = row![button(text("Detect account"))
-        .on_press_maybe((!s.detecting()).then(|| msg(SyncMsg::DetectStart)))]
-    .spacing(8);
-    if Accounts::legacy_path().is_some() {
-        buttons = buttons.push(
-            button(text("Import eve-copy-settings accounts")).on_press(msg(SyncMsg::ImportLegacy)),
-        );
-    }
-    col = col.push(buttons);
+    col = col.push(
+        button(text("Detect account"))
+            .on_press_maybe((!s.detecting()).then(|| msg(SyncMsg::DetectStart))),
+    );
     col = col.push(detect_view(s));
     if let Some(e) = &s.accounts_error {
         col = col.push(bad(e.clone()));
