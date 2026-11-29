@@ -4,6 +4,8 @@
 //! click vs drag distinguished by pixel-distance threshold — so the
 //! geometry pieces live here once.
 
+use std::time::{Duration, Instant};
+
 /// Axis-aligned rectangle in root/screen coordinates. `right` and
 /// `bottom` are exclusive (right = left + width). Same shape as Win32
 /// `RECT`; the Windows backend converts at the call boundary.
@@ -122,9 +124,94 @@ pub fn preview_should_hide(hide_active_setting: bool, is_active: bool) -> bool {
     hide_active_setting && is_active
 }
 
+/// How long focus must stay off EVE before "hide previews if no EVE
+/// client is focused" hides them. A switch between two clients can pass
+/// through a moment where neither is focused (Wayland reports each
+/// window's activation separately, some X11 WMs clear
+/// `_NET_ACTIVE_WINDOW` in between); hiding there would flash.
+pub const FOCUS_HIDE_GRACE: Duration = Duration::from_millis(150);
+
+/// Tracks how long focus has been away from EVE, for "hide previews if
+/// no EVE client is focused".
+#[derive(Debug, Default)]
+pub struct FocusGate {
+    unfocused_since: Option<Instant>,
+}
+
+impl FocusGate {
+    /// Record whether the focused window keeps the previews up (see
+    /// [`focus_keeps_previews`]). Returns true when focus just came back,
+    /// so the caller can show the previews again without waiting a tick.
+    pub fn update(&mut self, keeps: bool) -> bool {
+        self.update_at(keeps, Instant::now())
+    }
+
+    fn update_at(&mut self, keeps: bool, now: Instant) -> bool {
+        if keeps {
+            self.unfocused_since.take().is_some()
+        } else {
+            self.unfocused_since.get_or_insert(now);
+            false
+        }
+    }
+
+    /// Whether the previews should be hidden now, with the setting on.
+    pub fn hides(&self, setting: bool) -> bool {
+        self.hides_at(setting, Instant::now())
+    }
+
+    fn hides_at(&self, setting: bool, now: Instant) -> bool {
+        setting
+            && self
+                .unfocused_since
+                .is_some_and(|t| now.duration_since(t) >= FOCUS_HIDE_GRACE)
+    }
+}
+
+/// Title of Nicotine's own settings panel window.
+pub const PANEL_TITLE: &str = "Nicotine";
+
+/// Whether a focused window with this title keeps the previews up under
+/// "hide previews if no EVE client is focused": an EVE client, or
+/// Nicotine's own panel, so preview settings can be tuned while it has
+/// focus. `None` (nothing focused) doesn't. Windows asks the window's
+/// process instead.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn focus_keeps_previews(title: Option<&str>) -> bool {
+    title.is_some_and(|t| t.starts_with("EVE - ") || t == PANEL_TITLE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_gate_hides_only_after_the_grace() {
+        let t0 = Instant::now();
+        let mut gate = FocusGate::default();
+        assert!(!gate.hides_at(true, t0), "focused at start");
+        assert!(!gate.update_at(false, t0));
+        assert!(!gate.hides_at(true, t0 + FOCUS_HIDE_GRACE / 2));
+        assert!(gate.hides_at(true, t0 + FOCUS_HIDE_GRACE));
+        assert!(!gate.hides_at(false, t0 + FOCUS_HIDE_GRACE), "setting off");
+        // Staying unfocused keeps the original start time.
+        assert!(!gate.update_at(false, t0 + FOCUS_HIDE_GRACE));
+        assert!(gate.hides_at(true, t0 + FOCUS_HIDE_GRACE));
+        // Focus back: shows again at once, and says so once.
+        assert!(gate.update_at(true, t0 + FOCUS_HIDE_GRACE * 2));
+        assert!(!gate.hides_at(true, t0 + FOCUS_HIDE_GRACE * 3));
+        assert!(!gate.update_at(true, t0 + FOCUS_HIDE_GRACE * 3));
+    }
+
+    #[test]
+    fn eve_clients_and_the_panel_keep_previews_up() {
+        assert!(focus_keeps_previews(Some("EVE - Ryncke")));
+        assert!(focus_keeps_previews(Some(PANEL_TITLE)));
+        assert!(!focus_keeps_previews(Some("Nicotine — Mozilla Firefox")));
+        assert!(!focus_keeps_previews(Some("EVE")));
+        assert!(!focus_keeps_previews(Some("alacritty")));
+        assert!(!focus_keeps_previews(None));
+    }
 
     // Reference geometry used across the snap tests. The dragged window
     // is 100×100. With snap_threshold = 12 (the production value), edges

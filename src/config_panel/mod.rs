@@ -479,6 +479,7 @@ pub(super) enum Message {
     KeyEvent(iced::keyboard::Event),
     ShowPreviewsToggled(bool),
     HideActivePreviewToggled(bool),
+    HideUnlessEveFocusedToggled(bool),
     ConstrainAspectToggled(bool),
     PreviewWidthChanged(u32),
     PreviewHeightChanged(u32),
@@ -690,6 +691,11 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         Message::HideActivePreviewToggled(v) => {
             panel.config.hide_active_preview = v;
             panel.live.lock().unwrap().hide_active_preview = v;
+            panel.touch();
+        }
+        Message::HideUnlessEveFocusedToggled(v) => {
+            panel.config.hide_previews_unless_eve_focused = v;
+            panel.live.lock().unwrap().hide_previews_unless_eve_focused = v;
             panel.touch();
         }
         Message::ConstrainAspectToggled(v) => {
@@ -1401,7 +1407,7 @@ pub fn run(config: Config, live: Arc<Mutex<LiveSettings>>) -> iced::Result {
         update,
         view,
     )
-    .title("Nicotine")
+    .title(crate::preview_common::PANEL_TITLE)
     .settings(iced::Settings {
         default_text_size: iced::Pixels(TEXT_SIZE),
         ..Default::default()

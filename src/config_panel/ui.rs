@@ -532,6 +532,9 @@ fn previews_section(panel: &Panel) -> Element<'_, Message> {
         checkbox(panel.config.hide_active_preview)
             .label("Hide the active client's preview")
             .on_toggle(Message::HideActivePreviewToggled),
+        checkbox(panel.config.hide_previews_unless_eve_focused)
+            .label("Hide previews if no EVE client is focused")
+            .on_toggle(Message::HideUnlessEveFocusedToggled),
         checkbox(panel.config.constrain_aspect)
             .label("Constrain aspect ratio")
             .on_toggle(Message::ConstrainAspectToggled),

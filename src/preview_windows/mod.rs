@@ -1,7 +1,8 @@
 use crate::config::{Config, LiveSettings};
 use crate::cycle_state::CycleState;
 use crate::preview_common::{
-    preview_should_hide, snap_position, DragRect, DragState, DRAG_THRESHOLD_PX, SNAP_THRESHOLD_PX,
+    preview_should_hide, snap_position, DragRect, DragState, FocusGate, DRAG_THRESHOLD_PX,
+    SNAP_THRESHOLD_PX,
 };
 use crate::window_manager::WindowManager;
 use crate::windows_manager::{hwnd_to_id, id_to_hwnd};
@@ -31,14 +32,14 @@ use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, KillTimer, LoadCursorW, RegisterClassExW,
-    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, HCURSOR, HICON, HMENU, HWND_TOPMOST,
-    IDC_ARROW, LWA_ALPHA, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
-    WINEVENT_OUTOFCONTEXT, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_VISIBLE,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, KillTimer,
+    LoadCursorW, RegisterClassExW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, HCURSOR,
+    HICON, HMENU, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
+    SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 /// Type alias for DWM thumbnail handles. windows-rs 0.59 doesn't expose a
@@ -95,6 +96,13 @@ unsafe extern "system" fn foreground_event_proc(
         return;
     }
     (*ptr).update_active(hwnd_to_id(hwnd));
+}
+
+/// Whether the window with this id belongs to Nicotine's own process.
+fn is_own_window(id: u32) -> bool {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(id_to_hwnd(id), Some(&mut pid)) };
+    pid == std::process::id()
 }
 
 /// True if (x, y) lies somewhere inside the multi-monitor virtual screen.
@@ -233,6 +241,9 @@ struct PreviewManager {
     /// Most recent foreground EVE window id. Used by the list window's
     /// paint callback to decide which row to highlight.
     active_id: u32,
+    /// Whether focus is away from EVE (and Nicotine's own windows), for
+    /// "hide previews if no EVE client is focused".
+    focus_gate: FocusGate,
     /// Names rendered in the list window on the previous reconcile, in
     /// order. Used to detect changes (add/remove/reorder) so we only
     /// invalidate when something actually shifted — calling
@@ -271,10 +282,18 @@ impl PreviewManager {
     fn reconcile(&mut self) {
         // Read both live toggles up front so we drop the lock before
         // any of the per-window work below grabs other mutexes.
-        let (show_previews, target_mode) = {
+        let (show_previews, target_mode, hide_unfocused) = {
             let live = self.live.lock().unwrap();
-            (live.show_previews, live.display_mode)
+            (
+                live.show_previews,
+                live.display_mode,
+                live.hide_previews_unless_eve_focused,
+            )
         };
+        // "Hide previews if no EVE client is focused" does the same as
+        // the checkbox below once focus has stayed elsewhere for the
+        // grace.
+        let show_previews = show_previews && !self.focus_gate.hides(hide_unfocused);
 
         // Master gate: the panel "Show preview windows" checkbox.
         // When off, tear down any previews and the list window so the
@@ -289,6 +308,12 @@ impl PreviewManager {
             if self.list.is_some() {
                 self.list = None;
                 self.list_last_names.clear();
+            }
+            // Keep polling focus while hidden by it, so a foreground
+            // change the hook missed still brings the previews back.
+            if hide_unfocused {
+                let active_id = self.wm.get_active_window().unwrap_or(0);
+                self.update_active(active_id);
             }
             return;
         }
@@ -608,7 +633,16 @@ impl PreviewManager {
     /// from wherever we last cycled to (say A) instead of from B,
     /// looking like "cycle skipped a client."
     fn update_active(&mut self, active_id: u32) {
-        self.state.lock().unwrap().sync_with_active(active_id);
+        let is_eve = {
+            let mut state = self.state.lock().unwrap();
+            state.sync_with_active(active_id);
+            state.has_window(active_id)
+        };
+        // Nicotine's own windows (the panel, tray menus) keep the
+        // previews up like EVE does. Showing again waits for the next
+        // reconcile (<= 100 ms).
+        self.focus_gate
+            .update(is_eve || (active_id != 0 && is_own_window(active_id)));
 
         for preview in self.previews.values_mut() {
             let now_active = preview.source_id == active_id;
@@ -1411,6 +1445,7 @@ fn run_manager(
         current_mode: initial_mode,
         list: None,
         active_id: 0,
+        focus_gate: FocusGate::default(),
         list_last_names: Vec::new(),
     });
     let manager_ptr = Box::into_raw(manager);

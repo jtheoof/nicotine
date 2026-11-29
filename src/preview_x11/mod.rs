@@ -38,7 +38,9 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use crate::config::{Config, DisplayMode, LiveSettings};
 use crate::cycle_state::CycleState;
-use crate::preview_common::{preview_should_hide, DragRect, DragState};
+use crate::preview_common::{
+    focus_keeps_previews, preview_should_hide, DragRect, DragState, FocusGate,
+};
 use crate::preview_positions::PreviewPositions;
 use crate::window_manager::WindowManager;
 
@@ -270,6 +272,7 @@ fn run_manager(
         cursors,
         active_id,
         active_character: None,
+        focus_gate: FocusGate::default(),
         positions,
         last_applied_size,
         last_applied_opacity,
@@ -373,6 +376,9 @@ struct PreviewManager {
     /// Sway/Hyprland WindowManager impls use compositor-native ids
     /// that don't match X11 ids; comparing names dodges that).
     active_character: Option<String>,
+    /// Whether focus is away from EVE (and the panel), for "hide
+    /// previews if no EVE client is focused".
+    focus_gate: FocusGate,
     /// Per-character preview positions, persisted to
     /// `~/.config/nicotine/preview_positions.toml`. Shared with the
     /// Windows preview manager via the same TOML schema. We `Arc<Mutex>`
@@ -460,8 +466,13 @@ impl PreviewManager {
         // its normal gate only fires on _NET_CLIENT_LIST changes,
         // which won't fire just because we want to repopulate after
         // being hidden.
-        let show_previews = self.live.lock_recover().show_previews;
-        if !show_previews {
+        // "Hide previews if no EVE client is focused" does the same once
+        // focus has stayed elsewhere for the grace.
+        let (show_previews, hide_unfocused) = {
+            let l = self.live.lock_recover();
+            (l.show_previews, l.hide_previews_unless_eve_focused)
+        };
+        if !show_previews || self.focus_gate.hides(hide_unfocused) {
             if !self.previews.is_empty() {
                 self.previews.clear();
             }
@@ -946,14 +957,18 @@ impl PreviewManager {
         // foreground isn't an EVE client). List mode highlights by name
         // since Wayland WindowManager impls don't share id-space with
         // X11.
-        let new_active_character = if new_active == 0 {
+        let new_title = if new_active == 0 {
             None
         } else {
-            self.window_title(new_active)
-                .ok()
-                .filter(|t| t.starts_with("EVE - "))
-                .map(|t| t.trim_start_matches("EVE - ").to_string())
+            self.window_title(new_active).ok()
         };
+        let new_active_character = new_title
+            .as_deref()
+            .and_then(|t| t.strip_prefix("EVE - "))
+            .map(str::to_string);
+        // Showing again waits for the next reconcile (<= 100 ms).
+        self.focus_gate
+            .update(focus_keeps_previews(new_title.as_deref()));
         // Compare both id AND character. Comparing id alone misses the
         // startup case where active_id is already set from the initial
         // query but active_character is still None (no PropertyNotify
