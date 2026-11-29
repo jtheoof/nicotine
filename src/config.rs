@@ -117,7 +117,18 @@ pub struct Config {
     pub minimize_inactive: bool,
     #[serde(default = "default_keyboard_device_path")]
     pub keyboard_device_path: Option<String>,
-    #[serde(default = "default_modifier_key")]
+    /// Modifier (Shift/Ctrl/Alt, as a platform key code) that must be
+    /// held with `forward_key`. `None` = the bare key cycles forward.
+    #[serde(default)]
+    pub forward_modifier: Option<u16>,
+    /// Modifier that must be held with `backward_key`, e.g. Shift with
+    /// Tab on both keys for Tab / Shift+Tab cycling.
+    #[serde(default)]
+    pub backward_modifier: Option<u16>,
+    /// Old single modifier, which applied to `backward_key` only when it
+    /// matched `forward_key`. Read so `load` can move it to
+    /// `backward_modifier`, never written back.
+    #[serde(default, skip_serializing)]
     pub modifier_key: Option<u16>,
     /// Width of preview windows in pixels (Windows only). Single global value
     /// — every preview gets the same size. Aspect ratio is preserved on the
@@ -455,10 +466,6 @@ fn default_keyboard_device_path() -> Option<String> {
     None
 }
 
-fn default_modifier_key() -> Option<u16> {
-    None // No modifier for backward shifting by default
-}
-
 fn default_preview_width() -> u32 {
     320
 }
@@ -594,7 +601,9 @@ impl Config {
             mouse_device_path: default_mouse_device_path(),
             minimize_inactive: default_minimize_inactive(),
             keyboard_device_path: default_keyboard_device_path(),
-            modifier_key: default_modifier_key(),
+            forward_modifier: None,
+            backward_modifier: None,
+            modifier_key: None,
             preview_width: default_preview_width(),
             preview_height: default_preview_height(),
             preview_opacity: default_preview_opacity(),
@@ -628,7 +637,10 @@ impl Config {
         let config_path = Self::config_path();
 
         if let Ok(contents) = fs::read_to_string(&config_path) {
-            return toml::from_str(&contents).context("Failed to parse config.toml");
+            let mut config: Self =
+                toml::from_str(&contents).context("Failed to parse config.toml")?;
+            config.migrate_modifier_key();
+            return Ok(config);
         }
 
         println!("Generating config based on your display...");
@@ -646,6 +658,18 @@ impl Config {
         println!("Edit it to customize window sizes and positions");
 
         Ok(config)
+    }
+
+    /// Move the old `modifier_key` to `backward_modifier`. It only ever
+    /// did anything when both cycle keys were the same (Tab + Shift+Tab);
+    /// with different keys the backward key fired with or without it, so
+    /// it is dropped.
+    fn migrate_modifier_key(&mut self) {
+        if let Some(m) = self.modifier_key.take() {
+            if self.backward_modifier.is_none() && self.forward_key == self.backward_key {
+                self.backward_modifier = Some(m);
+            }
+        }
     }
 
     pub fn save_default() -> Result<()> {
@@ -722,6 +746,8 @@ mod tests {
             mouse_device_path: None,
             minimize_inactive: false,
             keyboard_device_path: None,
+            forward_modifier: None,
+            backward_modifier: None,
             modifier_key: None,
             preview_width: 320,
             preview_height: 180,
@@ -773,6 +799,8 @@ mod tests {
             mouse_device_path: None,
             minimize_inactive: false,
             keyboard_device_path: None,
+            forward_modifier: None,
+            backward_modifier: None,
             modifier_key: None,
             preview_width: 320,
             preview_height: 180,
@@ -823,6 +851,8 @@ mod tests {
             mouse_device_path: None,
             minimize_inactive: false,
             keyboard_device_path: None,
+            forward_modifier: None,
+            backward_modifier: None,
             modifier_key: None,
             preview_width: 320,
             preview_height: 180,
@@ -933,5 +963,29 @@ mod tests {
         let old: Config = toml::from_str(&toml::to_string(&table).unwrap()).unwrap();
         assert_eq!(old.sync, SyncSettings::default());
         assert!(old.sync.fix_tags && !old.sync.after_stop);
+    }
+
+    #[test]
+    fn old_modifier_key_moves_to_backward_modifier_only_for_a_shared_key() {
+        let mut text = toml::to_string_pretty(&Config::build_default(2560, 1440)).unwrap();
+        assert!(!text.contains("modifier_key"), "never written back");
+        text.insert_str(0, "modifier_key = 42\n");
+
+        // Tab / Shift+Tab: the modifier was what made backward reachable.
+        let mut shared: Config = toml::from_str(&text).unwrap();
+        shared.forward_key = 15;
+        shared.backward_key = 15;
+        shared.migrate_modifier_key();
+        assert_eq!(shared.backward_modifier, Some(42));
+        assert_eq!(shared.forward_modifier, None);
+        assert_eq!(shared.modifier_key, None);
+
+        // Different keys: backward fired with or without it, so drop it.
+        let mut distinct: Config = toml::from_str(&text).unwrap();
+        distinct.forward_key = 27;
+        distinct.backward_key = 26;
+        distinct.migrate_modifier_key();
+        assert_eq!(distinct.backward_modifier, None);
+        assert_eq!(distinct.modifier_key, None);
     }
 }

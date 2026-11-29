@@ -164,6 +164,7 @@ impl Daemon {
         type HotkeySig = (
             bool,
             u16,
+            Option<u16>,
             u16,
             Option<u16>,
             std::collections::HashMap<String, crate::config::CharacterHotkey>,
@@ -175,8 +176,9 @@ impl Daemon {
             (
                 c.enable_keyboard_buttons,
                 c.forward_key,
+                c.forward_modifier,
                 c.backward_key,
-                c.modifier_key,
+                c.backward_modifier,
                 c.character_hotkeys.clone(),
                 c.toggle_previews_key,
                 c.toggle_previews_modifier,

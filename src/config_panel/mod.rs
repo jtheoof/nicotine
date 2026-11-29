@@ -43,7 +43,6 @@ pub(super) const LOGO_SIZE: f32 = 44.0;
 pub(super) enum CaptureTarget {
     ForwardKey,
     BackwardKey,
-    ModifierKey,
     TogglePreviews,
     Character(String),
 }
@@ -395,7 +394,6 @@ impl Panel {
             match &target {
                 CaptureTarget::ForwardKey => self.config.forward_key = vk,
                 CaptureTarget::BackwardKey => self.config.backward_key = vk,
-                CaptureTarget::ModifierKey => self.config.modifier_key = Some(vk),
                 CaptureTarget::TogglePreviews => self.config.toggle_previews_key = Some(vk),
                 CaptureTarget::Character(name) => {
                     let modifier = self
@@ -467,7 +465,8 @@ pub(super) enum Message {
     ClearCharacterHotkey(String),
     KeyboardEnabledToggled(bool),
     MouseEnabledToggled(bool),
-    ClearModifier,
+    ForwardModifierChanged(ModifierChoice),
+    BackwardModifierChanged(ModifierChoice),
     ClearTogglePreviews,
     TogglePreviewsModifierChanged(ModifierChoice),
     StartCapture(CaptureTarget),
@@ -603,8 +602,12 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             panel.config.enable_mouse_buttons = v;
             panel.touch();
         }
-        Message::ClearModifier => {
-            panel.config.modifier_key = None;
+        Message::ForwardModifierChanged(choice) => {
+            panel.config.forward_modifier = choice.code;
+            panel.touch();
+        }
+        Message::BackwardModifierChanged(choice) => {
+            panel.config.backward_modifier = choice.code;
             panel.touch();
         }
         Message::ClearTogglePreviews => {

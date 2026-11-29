@@ -352,8 +352,9 @@ unsafe fn do_register_hotkeys(config: &Config) {
     for plan in plan_cycle_hotkeys(
         config.enable_keyboard_buttons,
         config.forward_key,
+        config.forward_modifier,
         config.backward_key,
-        config.modifier_key,
+        config.backward_modifier,
         HOTKEY_FORWARD_ID,
         HOTKEY_BACKWARD_ID,
     ) {

@@ -21,7 +21,8 @@ pub struct KeyboardConfig {
     pub enable: bool,
     pub forward_key: u16,
     pub backward_key: u16,
-    pub modifier_key: Option<u16>,
+    pub forward_modifier: Option<u16>,
+    pub backward_modifier: Option<u16>,
     pub keyboard_device_path: Option<String>,
     pub minimize_inactive: bool,
     pub character_hotkeys: HashMap<String, CharacterHotkey>,
@@ -35,7 +36,8 @@ impl KeyboardConfig {
             enable: c.enable_keyboard_buttons,
             forward_key: c.forward_key,
             backward_key: c.backward_key,
-            modifier_key: c.modifier_key,
+            forward_modifier: c.forward_modifier,
+            backward_modifier: c.backward_modifier,
             keyboard_device_path: c.keyboard_device_path.clone(),
             minimize_inactive: c.minimize_inactive,
             character_hotkeys: c.character_hotkeys.clone(),
@@ -200,16 +202,19 @@ impl KeyboardListener {
                 announced_listening = true;
             }
 
-            // Re-derive the modifier-code set from the current snapshot.
-            // Set of every key code that's used as a modifier somewhere
-            // (main modifier_key + every character hotkey's optional
-            // modifier). Recomputed each iteration so swapping
-            // modifiers in the panel takes effect immediately.
-            let modifier_codes: HashSet<u16> = std::iter::empty()
-                .chain(snap.modifier_key)
-                .chain(snap.toggle_previews_modifier)
-                .chain(snap.character_hotkeys.values().filter_map(|hk| hk.modifier))
-                .collect();
+            // Every modifier some binding uses, as left-hand codes.
+            // Recomputed each iteration so swapping modifiers in the
+            // panel takes effect immediately.
+            let modifier_codes: HashSet<u16> = [
+                snap.forward_modifier,
+                snap.backward_modifier,
+                snap.toggle_previews_modifier,
+            ]
+            .into_iter()
+            .flatten()
+            .chain(snap.character_hotkeys.values().filter_map(|hk| hk.modifier))
+            .map(left_modifier)
+            .collect();
             // Forget pressed modifiers that are no longer modifiers in
             // any binding — otherwise a key the user un-bound stays
             // "stuck" in the pressed set.
@@ -290,11 +295,15 @@ impl KeyboardListener {
                     });
 
                     // Track press/release of modifier-eligible keys.
-                    if modifier_codes.contains(&code) {
+                    // Either Shift (Ctrl, Alt) counts. Two keys held for
+                    // one modifier then share an entry, so releasing one
+                    // forgets it early; holding both is rare enough.
+                    let modifier = left_modifier(code);
+                    if modifier_codes.contains(&modifier) {
                         if event.value() != 0 {
-                            pressed_modifiers.insert(code);
+                            pressed_modifiers.insert(modifier);
                         } else {
-                            pressed_modifiers.remove(&code);
+                            pressed_modifiers.remove(&modifier);
                         }
                     }
 
@@ -303,62 +312,36 @@ impl KeyboardListener {
                         continue;
                     }
 
-                    // Preview-visibility toggle. Independent of cycling enable,
-                    // and acts only on the initial press (value == 1) so a held
-                    // key doesn't strobe show/hide on key-repeat. Consume the
-                    // key either way so it can't also trigger cycling/switching.
-                    if toggle_previews_should_fire(
-                        snap.toggle_previews_key,
-                        snap.toggle_previews_modifier,
-                        code,
-                        &pressed_modifiers,
-                    ) {
-                        if event.value() == 1 {
-                            {
-                                let mut live = live.lock().unwrap();
-                                live.show_previews = !live.show_previews;
-                                println!(
-                                    "Preview windows toggled {} via hotkey",
-                                    if live.show_previews { "on" } else { "off" }
-                                );
+                    let minimize_inactive = snap.minimize_inactive;
+                    match resolve_binding(&snap, code, &pressed_modifiers) {
+                        // Acts only on the initial press (value == 1) so a
+                        // held key doesn't strobe show/hide on key-repeat.
+                        Some(Bound::TogglePreviews) => {
+                            if event.value() == 1 {
+                                {
+                                    let mut live = live.lock().unwrap();
+                                    live.show_previews = !live.show_previews;
+                                    println!(
+                                        "Preview windows toggled {} via hotkey",
+                                        if live.show_previews { "on" } else { "off" }
+                                    );
+                                }
+                                crate::tray::refresh();
                             }
-                            crate::tray::refresh();
                         }
-                        continue;
-                    }
-
-                    // Modifier+backward must be checked first so the
-                    // same-key (Tab + Shift+Tab) pattern works. Skip the
-                    // whole cycling block when the user has cycling
-                    // disabled but kept the listener alive for character
-                    // hotkeys — otherwise Tab would still cycle.
-                    if snap.enable {
-                        let main_modifier_held = snap
-                            .modifier_key
-                            .map(|m| pressed_modifiers.contains(&m))
-                            .unwrap_or(false);
-                        let minimize_inactive = snap.minimize_inactive;
-                        if code == snap.backward_key && main_modifier_held {
-                            actions.push(InputAction::Backward { minimize_inactive });
-                            continue;
-                        }
-                        if code == snap.forward_key {
+                        Some(Bound::Forward) => {
                             actions.push(InputAction::Forward { minimize_inactive });
-                            continue;
                         }
-                        if code == snap.backward_key {
+                        Some(Bound::Backward) => {
                             actions.push(InputAction::Backward { minimize_inactive });
-                            continue;
                         }
-                    }
-
-                    let target =
-                        resolve_character_hotkey(code, &pressed_modifiers, &snap.character_hotkeys);
-                    if let Some(name) = target {
-                        actions.push(InputAction::SwitchTo {
-                            name,
-                            minimize_inactive: snap.minimize_inactive,
-                        });
+                        Some(Bound::Character(name)) => {
+                            actions.push(InputAction::SwitchTo {
+                                name,
+                                minimize_inactive,
+                            });
+                        }
+                        None => {}
                     }
                 }
             }
@@ -430,53 +413,79 @@ impl KeyboardListener {
     }
 }
 
-/// Whether a key press should fire the preview-visibility toggle: the
-/// pressed `code` must match the bound key, and — if a modifier is bound —
-/// that modifier must currently be held. An unbound key (`None`) never
-/// fires; a binding with no modifier fires on the bare key regardless of
-/// which modifiers happen to be down (matching the no-modifier cycle keys).
-fn toggle_previews_should_fire(
-    toggle_key: Option<u16>,
-    toggle_modifier: Option<u16>,
-    code: u16,
-    pressed_modifiers: &HashSet<u16>,
-) -> bool {
-    toggle_key == Some(code) && toggle_modifier.is_none_or(|m| pressed_modifiers.contains(&m))
+/// What a key press is bound to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Bound {
+    TogglePreviews,
+    Forward,
+    Backward,
+    Character(String),
 }
 
-/// Pick the character (if any) whose hotkey matches a key press.
+/// The left-hand evdev code for a right-hand modifier (the panel stores
+/// the left ones); any other code unchanged.
+fn left_modifier(code: u16) -> u16 {
+    match code {
+        54 => 42,  // KEY_RIGHTSHIFT → KEY_LEFTSHIFT
+        97 => 29,  // KEY_RIGHTCTRL → KEY_LEFTCTRL
+        100 => 56, // KEY_RIGHTALT → KEY_LEFTALT
+        c => c,
+    }
+}
+
+/// Pick the binding a key press fires, if any.
 ///
-/// Two-pass match so a binding *with* a modifier wins when its modifier
-/// is held, even if a different character has the same key bound
-/// *without* a modifier. The naive single-pass `HashMap::iter().find()`
-/// returns whichever entry the hash function happens to visit first —
-/// pressing "Shift+F1" when both "Shift+F1 → Alpha" and "F1 → Beta" are
-/// bound would non-deterministically resolve to Alpha or Beta.
-///
-/// `vk == 0` is treated as a placeholder (the panel writes a
-/// modifier-only entry before any key is bound) and never matches.
-fn resolve_character_hotkey(
+/// Every binding is a key plus an optional modifier. A binding *with* a
+/// modifier wins when that modifier is held, so Tab → forward and
+/// Shift+Tab → backward both work, and Shift+F1 → Alpha beats F1 → Beta.
+/// A binding without one fires on its bare key whatever else is held.
+/// Ties go to the preview toggle, then forward, then backward, then
+/// characters by name. Cycle keys count only while cycling is enabled;
+/// a character key of 0 is the panel's placeholder (modifier picked,
+/// no key yet) and never matches.
+fn resolve_binding(
+    snap: &KeyboardConfig,
     code: u16,
     pressed_modifiers: &HashSet<u16>,
-    hotkeys: &HashMap<String, CharacterHotkey>,
-) -> Option<String> {
-    // First pass: modifier-bearing bindings whose modifier is held.
-    let with_modifier = hotkeys.iter().find(|(_, hk)| {
-        hk.vk != 0
-            && hk.vk == code
-            && match hk.modifier {
-                Some(m) => pressed_modifiers.contains(&m),
-                None => false,
-            }
-    });
-    if let Some((name, _)) = with_modifier {
-        return Some(name.clone());
-    }
-    // Second pass: no-modifier bindings.
-    hotkeys
+) -> Option<Bound> {
+    let cycle = snap
+        .enable
+        .then_some([
+            (snap.forward_key, snap.forward_modifier, Bound::Forward),
+            (snap.backward_key, snap.backward_modifier, Bound::Backward),
+        ])
+        .into_iter()
+        .flatten();
+    let mut characters: Vec<_> = snap
+        .character_hotkeys
         .iter()
-        .find(|(_, hk)| hk.vk != 0 && hk.vk == code && hk.modifier.is_none())
-        .map(|(name, _)| name.clone())
+        .filter(|(_, hk)| hk.vk != 0 && hk.vk == code)
+        .collect();
+    characters.sort_by_key(|(name, _)| name.as_str());
+    let characters = characters
+        .into_iter()
+        .map(|(name, hk)| (hk.vk, hk.modifier, Bound::Character(name.clone())));
+    let bindings = snap
+        .toggle_previews_key
+        .map(|k| (k, snap.toggle_previews_modifier, Bound::TogglePreviews))
+        .into_iter()
+        .chain(cycle)
+        .chain(characters);
+
+    let mut bare = None;
+    for (key, modifier, bound) in bindings {
+        if key != code {
+            continue;
+        }
+        match modifier {
+            Some(m) if pressed_modifiers.contains(&left_modifier(m)) => return Some(bound),
+            Some(_) => {}
+            None => {
+                bare.get_or_insert(bound);
+            }
+        }
+    }
+    bare
 }
 
 #[cfg(test)]
@@ -485,6 +494,97 @@ mod tests {
 
     fn hk(vk: u16, modifier: Option<u16>) -> CharacterHotkey {
         CharacterHotkey { vk, modifier }
+    }
+
+    fn held(codes: &[u16]) -> HashSet<u16> {
+        codes.iter().copied().collect()
+    }
+
+    /// Character-hotkey view of [`resolve_binding`], nothing else bound.
+    fn resolve_character_hotkey(
+        code: u16,
+        pressed: &HashSet<u16>,
+        hotkeys: &HashMap<String, CharacterHotkey>,
+    ) -> Option<String> {
+        let mut c = idle_config();
+        c.character_hotkeys = hotkeys.clone();
+        match resolve_binding(&c, code, pressed)? {
+            Bound::Character(name) => Some(name),
+            other => panic!("expected a character, got {other:?}"),
+        }
+    }
+
+    /// Whether `code` fires the preview toggle, nothing else bound.
+    fn toggle_previews_should_fire(
+        key: Option<u16>,
+        modifier: Option<u16>,
+        code: u16,
+        pressed: &HashSet<u16>,
+    ) -> bool {
+        let mut c = idle_config();
+        c.toggle_previews_key = key;
+        c.toggle_previews_modifier = modifier;
+        resolve_binding(&c, code, pressed) == Some(Bound::TogglePreviews)
+    }
+
+    /// Cycling on, forward/backward bound as given.
+    fn cycle_config(forward: (u16, Option<u16>), backward: (u16, Option<u16>)) -> KeyboardConfig {
+        let mut c = idle_config();
+        c.enable = true;
+        (c.forward_key, c.forward_modifier) = forward;
+        (c.backward_key, c.backward_modifier) = backward;
+        c
+    }
+
+    #[test]
+    fn tab_cycles_forward_and_shift_tab_backward() {
+        let c = cycle_config((15, None), (15, Some(42)));
+        assert_eq!(resolve_binding(&c, 15, &held(&[])), Some(Bound::Forward));
+        assert_eq!(resolve_binding(&c, 15, &held(&[42])), Some(Bound::Backward));
+    }
+
+    #[test]
+    fn cycle_keys_need_their_own_modifier() {
+        // Alt+] forward, Alt+[ backward: the bare keys do nothing.
+        let c = cycle_config((27, Some(56)), (26, Some(56)));
+        assert_eq!(resolve_binding(&c, 27, &held(&[])), None);
+        assert_eq!(resolve_binding(&c, 26, &held(&[])), None);
+        assert_eq!(resolve_binding(&c, 27, &held(&[56])), Some(Bound::Forward));
+        assert_eq!(resolve_binding(&c, 26, &held(&[56])), Some(Bound::Backward));
+        // The wrong modifier doesn't count.
+        assert_eq!(resolve_binding(&c, 27, &held(&[29])), None);
+    }
+
+    #[test]
+    fn cycle_keys_ignored_while_cycling_is_off() {
+        let mut c = cycle_config((15, None), (15, Some(42)));
+        c.enable = false;
+        assert_eq!(resolve_binding(&c, 15, &held(&[])), None);
+        assert_eq!(resolve_binding(&c, 15, &held(&[42])), None);
+    }
+
+    #[test]
+    fn modifier_character_hotkey_beats_bare_cycle_key() {
+        let mut c = cycle_config((59, None), (60, None)); // F1 / F2
+        c.character_hotkeys
+            .insert("Alpha".to_string(), hk(59, Some(42))); // Shift+F1
+        assert_eq!(resolve_binding(&c, 59, &held(&[])), Some(Bound::Forward));
+        assert_eq!(
+            resolve_binding(&c, 59, &held(&[42])),
+            Some(Bound::Character("Alpha".to_string()))
+        );
+    }
+
+    #[test]
+    fn right_hand_modifier_counts_as_the_left_one() {
+        // The listener stores held modifiers as left-hand codes.
+        assert_eq!(left_modifier(54), 42);
+        assert_eq!(left_modifier(97), 29);
+        assert_eq!(left_modifier(100), 56);
+        assert_eq!(left_modifier(15), 15);
+        // A binding saved with a right-hand code still matches.
+        let c = cycle_config((15, None), (15, Some(54)));
+        assert_eq!(resolve_binding(&c, 15, &held(&[42])), Some(Bound::Backward));
     }
 
     #[test]
@@ -610,7 +710,8 @@ mod tests {
             enable: false,
             forward_key: 15,
             backward_key: 15,
-            modifier_key: None,
+            forward_modifier: None,
+            backward_modifier: None,
             keyboard_device_path: None,
             minimize_inactive: false,
             character_hotkeys: HashMap::new(),

@@ -25,8 +25,8 @@ pub enum CycleDirection {
 
 /// The three keyboard modifiers Win32 RegisterHotKey accepts as a
 /// global hotkey qualifier. `None` is represented by `Option<ModifierKind>::None`
-/// at the use site, not a fourth variant — matches the existing
-/// `Option<u16> modifier_key` shape in `Config`.
+/// at the use site, not a fourth variant — matches the
+/// `Option<u16>` modifier fields in `Config`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ModifierKind {
     Shift,
@@ -96,47 +96,39 @@ pub struct CycleHotkeyPlan {
 
 /// Plan which cycle hotkeys to register given the user's config.
 ///
-/// Three relevant shapes:
 /// * Cycle hotkeys disabled → no entries.
-/// * Forward == Backward key, no modifier configured → forward only,
-///   no modifier (the backward registration is unreachable so we skip
-///   it; the modifier-bearing match in the modifier-key gating path
-///   below is what makes shift-tab work).
-/// * Forward == Backward key, modifier configured → forward (no mod)
-///   AND backward (with modifier).
-/// * Forward != Backward → both registered, neither with a modifier.
-///   The `modifier_key` setting is intentionally ignored in this case;
-///   it's only meaningful when forward/backward overlap.
+/// * Otherwise forward and backward, each with its own modifier (a code
+///   that isn't Shift/Ctrl/Alt counts as none), so Tab forward with
+///   Shift+Tab backward is two registrations of Tab.
+/// * When both are the same key *and* modifier, backward can never fire
+///   (forward claims the combination), so it's skipped.
 pub fn plan_cycle_hotkeys(
     enable: bool,
     forward_vk: u16,
+    forward_modifier_vk: Option<u16>,
     backward_vk: u16,
-    modifier_vk: Option<u16>,
+    backward_modifier_vk: Option<u16>,
     forward_id: i32,
     backward_id: i32,
 ) -> Vec<CycleHotkeyPlan> {
     if !enable {
         return Vec::new();
     }
-    let mut plans = vec![CycleHotkeyPlan {
+    let forward = CycleHotkeyPlan {
         id: forward_id,
-        modifier: None,
+        modifier: forward_modifier_vk.and_then(modifier_kind),
         vk: forward_vk,
-    }];
-    let same_key = forward_vk == backward_vk;
-    let backward_modifier = if same_key {
-        modifier_vk.and_then(modifier_kind)
-    } else {
-        None
     };
-    if !same_key || backward_modifier.is_some() {
-        plans.push(CycleHotkeyPlan {
-            id: backward_id,
-            modifier: backward_modifier,
-            vk: backward_vk,
-        });
+    let backward = CycleHotkeyPlan {
+        id: backward_id,
+        modifier: backward_modifier_vk.and_then(modifier_kind),
+        vk: backward_vk,
+    };
+    if (forward.vk, forward.modifier) == (backward.vk, backward.modifier) {
+        vec![forward]
+    } else {
+        vec![forward, backward]
     }
-    plans
 }
 
 /// A planned per-character hotkey registration.
@@ -262,13 +254,13 @@ mod tests {
 
     #[test]
     fn plan_cycle_hotkeys_returns_empty_when_disabled() {
-        let plans = plan_cycle_hotkeys(false, 0x70, 0x70, Some(0x10), 1, 2);
+        let plans = plan_cycle_hotkeys(false, 0x70, None, 0x70, Some(0x10), 1, 2);
         assert!(plans.is_empty());
     }
 
     #[test]
     fn plan_cycle_hotkeys_emits_forward_and_backward_when_keys_differ() {
-        let plans = plan_cycle_hotkeys(true, 0x70, 0x71, None, 1, 2);
+        let plans = plan_cycle_hotkeys(true, 0x70, None, 0x71, None, 1, 2);
         assert_eq!(
             plans,
             vec![
@@ -287,26 +279,26 @@ mod tests {
     }
 
     #[test]
-    fn plan_cycle_hotkeys_ignores_modifier_when_keys_differ() {
-        // The modifier_key field is only meaningful when forward and
-        // backward share a VK. With distinct keys, modifier must NOT
-        // apply to the backward entry — matches the original
-        // do_register_hotkeys behavior.
-        let plans = plan_cycle_hotkeys(true, 0x70, 0x71, Some(0x10), 1, 2);
-        assert_eq!(plans[1].modifier, None);
+    fn plan_cycle_hotkeys_gives_each_key_its_own_modifier() {
+        // Alt+] forward, Ctrl+[ backward.
+        let plans = plan_cycle_hotkeys(true, 0xDD, Some(0x12), 0xDB, Some(0x11), 1, 2);
+        assert_eq!(plans[0].modifier, Some(ModifierKind::Alt));
+        assert_eq!(plans[1].modifier, Some(ModifierKind::Ctrl));
     }
 
     #[test]
-    fn plan_cycle_hotkeys_drops_backward_when_same_key_and_no_modifier() {
-        let plans = plan_cycle_hotkeys(true, 0x09, 0x09, None, 1, 2);
+    fn plan_cycle_hotkeys_drops_backward_when_same_key_and_modifier() {
+        let plans = plan_cycle_hotkeys(true, 0x09, None, 0x09, None, 1, 2);
         assert_eq!(plans.len(), 1);
         assert_eq!(plans[0].id, 1);
+        let plans = plan_cycle_hotkeys(true, 0x09, Some(0x10), 0x09, Some(0xA0), 1, 2);
+        assert_eq!(plans.len(), 1, "VK_SHIFT and VK_LSHIFT are both Shift");
     }
 
     #[test]
     fn plan_cycle_hotkeys_uses_modifier_on_backward_when_keys_match() {
         // The classic "Tab forward, Shift+Tab backward" config.
-        let plans = plan_cycle_hotkeys(true, 0x09, 0x09, Some(0x10), 1, 2);
+        let plans = plan_cycle_hotkeys(true, 0x09, None, 0x09, Some(0x10), 1, 2);
         assert_eq!(plans.len(), 2);
         assert_eq!(plans[0].modifier, None);
         assert_eq!(plans[1].modifier, Some(ModifierKind::Shift));
@@ -315,10 +307,9 @@ mod tests {
 
     #[test]
     fn plan_cycle_hotkeys_drops_backward_when_modifier_vk_isnt_a_modifier() {
-        // Defensive: if Config somehow stores a non-modifier VK as the
-        // modifier_key, the plan treats it as no modifier — same key +
-        // no modifier ⇒ skip backward.
-        let plans = plan_cycle_hotkeys(true, 0x09, 0x09, Some(0x41), 1, 2); // 'A'
+        // Defensive: a non-modifier VK stored as the modifier counts as
+        // none, so same key + no modifier ⇒ skip backward.
+        let plans = plan_cycle_hotkeys(true, 0x09, None, 0x09, Some(0x41), 1, 2); // 'A'
         assert_eq!(plans.len(), 1);
     }
 
