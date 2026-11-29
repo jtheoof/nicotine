@@ -156,15 +156,16 @@ sudo evtest  # Select your mouse, then click buttons to see their codes
 Edit `~/.config/nicotine/config.toml` to customize:
 ```toml
 enable_keyboard_buttons = true
-forward_key = 15  # TAB Key
-backward_key = 15  # TAB Key - modifier_key applied if set in config
-keyboard_device_path = None # Device path /dev/input/eventX (OPTIONAL but you may need to set this if keybinds don't work)
-modifier_key = None # You will have to add this if you want a modifier key for backward cycling
+forward_key = 15        # TAB key
+backward_key = 15       # TAB key
+backward_modifier = 42  # held with backward_key, so Shift+Tab cycles backward
+# forward_modifier = 56 # optional modifier for forward_key
+# keyboard_device_path = "/dev/input/eventX" # optional; set it if keybinds don't work
 ```
 
 **Common button codes:**
 - `15` = KEY_TAB (TAB Key)
-- `42` = LEFT_SHIFT
+- `42` = LEFT_SHIFT, `29` = LEFT_CTRL, `56` = LEFT_ALT (the right-hand keys work too)
 
 **Find your button codes:**
 ```bash

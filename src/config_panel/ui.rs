@@ -10,8 +10,8 @@ use iced::{Alignment, Background, Border, Color, Element, Font, Length, Shadow, 
 use crate::config::DisplayMode;
 
 use super::{
-    code_to_label, color, palette, CaptureTarget, Message, OutputPick, Panel, SliderField, Tab,
-    CAPTION_SIZE, LOGO_SIZE, MODIFIER_CHOICES, SECTION_SIZE,
+    code_to_label, color, palette, CaptureTarget, Message, ModifierChoice, OutputPick, Panel,
+    SliderField, Tab, CAPTION_SIZE, LOGO_SIZE, MODIFIER_CHOICES, SECTION_SIZE,
 };
 
 // Theme colours by role (see `crate::theme::PanelPalette`).
@@ -377,15 +377,10 @@ fn characters_section(panel: &Panel) -> Element<'_, Message> {
             .character_hotkeys
             .get(name)
             .and_then(|h| h.modifier);
-        let selected = MODIFIER_CHOICES
-            .iter()
-            .copied()
-            .find(|m| m.code == current_mod);
         let name_for_mod = name.clone();
-        let modifier_pick = pick_list(MODIFIER_CHOICES, selected, move |c| {
+        let modifier = modifier_pick(current_mod, move |c| {
             Message::CharacterModifierChanged(name_for_mod.clone(), c)
-        })
-        .width(Length::Fixed(80.0));
+        });
 
         let binding_label = panel
             .config
@@ -398,7 +393,7 @@ fn characters_section(panel: &Panel) -> Element<'_, Message> {
         let mut row2 = row![
             Space::new().width(Length::Fixed(20.0)),
             text("Hotkey:"),
-            modifier_pick,
+            modifier,
             bind_button(
                 panel,
                 CaptureTarget::Character(name.clone()),
@@ -458,50 +453,36 @@ fn hotkeys_section(panel: &Panel) -> Element<'_, Message> {
         "Forward:",
         CaptureTarget::ForwardKey,
         code_to_label(panel.config.forward_key),
-    );
+    )
+    .push(modifier_pick(
+        panel.config.forward_modifier,
+        Message::ForwardModifierChanged,
+    ));
     let backward = bind_row(
         panel,
         "Backward:",
         CaptureTarget::BackwardKey,
         code_to_label(panel.config.backward_key),
-    );
-
-    let modifier_label = match panel.config.modifier_key {
-        Some(vk) => code_to_label(vk),
-        None => "None".to_string(),
-    };
-    let mut modifier = bind_row(
-        panel,
-        "Modifier:",
-        CaptureTarget::ModifierKey,
-        modifier_label,
-    );
-    if panel.config.modifier_key.is_some() {
-        modifier = modifier.push(button(text("Clear")).on_press(Message::ClearModifier));
-    }
+    )
+    .push(modifier_pick(
+        panel.config.backward_modifier,
+        Message::BackwardModifierChanged,
+    ));
 
     let toggle_label = match panel.config.toggle_previews_key {
         Some(vk) => code_to_label(vk),
         None => "None".to_string(),
     };
-    let toggle_mod_selected = MODIFIER_CHOICES
-        .iter()
-        .copied()
-        .find(|m| m.code == panel.config.toggle_previews_modifier);
     let mut toggle_previews = bind_row(
         panel,
         "Toggle previews:",
         CaptureTarget::TogglePreviews,
         toggle_label,
-    );
-    toggle_previews = toggle_previews.push(
-        pick_list(
-            MODIFIER_CHOICES,
-            toggle_mod_selected,
-            Message::TogglePreviewsModifierChanged,
-        )
-        .width(Length::Fixed(80.0)),
-    );
+    )
+    .push(modifier_pick(
+        panel.config.toggle_previews_modifier,
+        Message::TogglePreviewsModifierChanged,
+    ));
     if panel.config.toggle_previews_key.is_some() {
         toggle_previews =
             toggle_previews.push(button(text("Clear")).on_press(Message::ClearTogglePreviews));
@@ -514,10 +495,9 @@ fn hotkeys_section(panel: &Panel) -> Element<'_, Message> {
             .on_toggle(Message::KeyboardEnabledToggled),
         forward,
         backward,
-        modifier,
         caption(
-            "Click a binding to record the next key you press. Esc cancels. Set both keys to the \
-             same value with a modifier to cycle backward via modifier+key (e.g. Tab + Shift+Tab)."
+            "Click a binding to record the next key you press. Esc cancels. Pick a modifier to \
+             require it with the key, e.g. Tab forward and Tab + Shift backward."
         ),
         toggle_previews,
         caption(
@@ -617,8 +597,19 @@ fn slider_field<'a>(
     .into()
 }
 
+/// The Shift/Ctrl/Alt dropdown next to a binding.
+fn modifier_pick(
+    current: Option<u16>,
+    on_pick: impl Fn(ModifierChoice) -> Message + 'static,
+) -> Element<'static, Message> {
+    let selected = MODIFIER_CHOICES.iter().copied().find(|m| m.code == current);
+    pick_list(MODIFIER_CHOICES, selected, on_pick)
+        .width(Length::Fixed(80.0))
+        .into()
+}
+
 /// A labeled key-binding row (`<label>  [ bind chip ]`) for the
-/// Forward/Backward/Modifier entries on the Hotkeys tab.
+/// Forward/Backward/Toggle previews entries on the Hotkeys tab.
 fn bind_row(
     panel: &Panel,
     label: &'static str,
