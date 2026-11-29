@@ -133,26 +133,51 @@ pub const FOCUS_HIDE_GRACE: Duration = Duration::from_millis(150);
 
 /// Tracks how long focus has been away from EVE, for "hide previews if
 /// no EVE client is focused".
+///
+/// Until the first focus report the previews stay hidden, and if that
+/// report says focus is elsewhere they stay hidden without waiting out
+/// the grace: it only covers switches, and at startup it would let the
+/// previews flash up before they hide.
 #[derive(Debug, Default)]
 pub struct FocusGate {
-    unfocused_since: Option<Instant>,
+    focus: Focus,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    /// No focus report yet.
+    #[default]
+    Unknown,
+    /// An EVE client (or the panel) has focus.
+    Kept,
+    /// Focus is elsewhere: since when, or `None` since the first report.
+    Lost(Option<Instant>),
 }
 
 impl FocusGate {
     /// Record whether the focused window keeps the previews up (see
-    /// [`focus_keeps_previews`]). Returns true when focus just came back,
-    /// so the caller can show the previews again without waiting a tick.
+    /// [`focus_keeps_previews`]). Returns true when that just started
+    /// (focus came back, or the first report found it on EVE), so the
+    /// caller can show the previews without waiting a tick.
     pub fn update(&mut self, keeps: bool) -> bool {
         self.update_at(keeps, Instant::now())
     }
 
     fn update_at(&mut self, keeps: bool, now: Instant) -> bool {
-        if keeps {
-            self.unfocused_since.take().is_some()
-        } else {
-            self.unfocused_since.get_or_insert(now);
-            false
-        }
+        let was = self.focus;
+        self.focus = match (was, keeps) {
+            (_, true) => Focus::Kept,
+            (Focus::Unknown, false) => Focus::Lost(None),
+            (Focus::Kept, false) => Focus::Lost(Some(now)),
+            (lost @ Focus::Lost(_), false) => lost,
+        };
+        keeps && was != Focus::Kept
+    }
+
+    /// Whether no focus report has come in yet.
+    #[cfg_attr(unix, allow(dead_code))]
+    pub fn is_unknown(&self) -> bool {
+        self.focus == Focus::Unknown
     }
 
     /// Whether the previews should be hidden now, with the setting on.
@@ -162,9 +187,11 @@ impl FocusGate {
 
     fn hides_at(&self, setting: bool, now: Instant) -> bool {
         setting
-            && self
-                .unfocused_since
-                .is_some_and(|t| now.duration_since(t) >= FOCUS_HIDE_GRACE)
+            && match self.focus {
+                Focus::Unknown | Focus::Lost(None) => true,
+                Focus::Kept => false,
+                Focus::Lost(Some(t)) => now.duration_since(t) >= FOCUS_HIDE_GRACE,
+            }
     }
 }
 
@@ -186,10 +213,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn focus_gate_hides_until_the_first_report() {
+        let t0 = Instant::now();
+        let mut gate = FocusGate::default();
+        assert!(gate.is_unknown());
+        assert!(gate.hides_at(true, t0), "nothing known yet");
+        assert!(!gate.hides_at(false, t0), "setting off");
+        // Focus elsewhere at startup: hidden at once, no grace.
+        assert!(!gate.update_at(false, t0));
+        assert!(!gate.is_unknown());
+        assert!(gate.hides_at(true, t0));
+        // EVE gets focus: shown, and the caller is told to show now.
+        assert!(gate.update_at(true, t0));
+        assert!(!gate.hides_at(true, t0));
+    }
+
+    #[test]
+    fn focus_gate_shows_at_once_when_eve_is_focused_at_startup() {
+        let t0 = Instant::now();
+        let mut gate = FocusGate::default();
+        assert!(gate.update_at(true, t0));
+        assert!(!gate.hides_at(true, t0));
+    }
+
+    #[test]
     fn focus_gate_hides_only_after_the_grace() {
         let t0 = Instant::now();
         let mut gate = FocusGate::default();
-        assert!(!gate.hides_at(true, t0), "focused at start");
+        assert!(gate.update_at(true, t0));
         assert!(!gate.update_at(false, t0));
         assert!(!gate.hides_at(true, t0 + FOCUS_HIDE_GRACE / 2));
         assert!(gate.hides_at(true, t0 + FOCUS_HIDE_GRACE));

@@ -292,7 +292,11 @@ impl PreviewManager {
         };
         // "Hide previews if no EVE client is focused" does the same as
         // the checkbox below once focus has stayed elsewhere for the
-        // grace.
+        // grace. At startup, ask where focus is before showing anything.
+        if hide_unfocused && self.focus_gate.is_unknown() {
+            let active_id = self.wm.get_active_window().unwrap_or(0);
+            self.update_active(active_id);
+        }
         let show_previews = show_previews && !self.focus_gate.hides(hide_unfocused);
 
         // Master gate: the panel "Show preview windows" checkbox.
