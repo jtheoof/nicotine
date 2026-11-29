@@ -10,15 +10,17 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, HHOOK, MSG, MSLLHOOKSTRUCT,
-    WH_MOUSE_LL, WM_HOTKEY, WM_USER, WM_XBUTTONDOWN,
+    CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, EVENT_SYSTEM_FOREGROUND,
+    HHOOK, MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_HOTKEY, WM_USER,
+    WM_XBUTTONDOWN,
 };
 
 const HOTKEY_FORWARD_ID: i32 = 1001;
@@ -44,6 +46,9 @@ const WM_USER_FORWARD: u32 = WM_USER + 1;
 const WM_USER_BACKWARD: u32 = WM_USER + 2;
 const WM_USER_PAUSE: u32 = WM_USER + 3;
 const WM_USER_RESUME: u32 = WM_USER + 4;
+/// Another window came to the foreground (posted by
+/// [`foreground_hook_proc`]).
+const WM_USER_FOREGROUND: u32 = WM_USER + 5;
 
 /// Thread ID of the running input listener, exposed so the config
 /// panel can PostThreadMessage pause/resume signals when the user is
@@ -95,6 +100,24 @@ pub fn resume_hotkeys() {
     }
     unsafe {
         let _ = PostThreadMessageW(tid, WM_USER_RESUME, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Foreground-change hook. Out-of-context, so it runs on the listener
+/// thread from inside `GetMessageW`; it posts a message so the loop,
+/// which owns the hotkey state, handles it.
+unsafe extern "system" fn foreground_hook_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let tid = LISTENER_THREAD_ID.load(Ordering::Acquire);
+    if tid != 0 {
+        let _ = PostThreadMessageW(tid, WM_USER_FOREGROUND, WPARAM(0), LPARAM(0));
     }
 }
 
@@ -236,8 +259,30 @@ fn run_listener(
     .context("SetWindowsHookExW failed — check that the daemon process has UI access")?;
     println!("Mouse side-button hook installed");
 
-    // Register keyboard hotkeys if enabled.
-    register_hotkeys(&config);
+    // With hotkeys_eve_focus_only, hotkeys are registered only while an
+    // EVE client is in the foreground: RegisterHotKey takes a key from
+    // every app, so this leaves it to the others. A failed hook leaves
+    // them registered all the time.
+    let hook = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(foreground_hook_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    if hook.is_invalid() {
+        eprintln!("Foreground hook unavailable; hotkeys stay active in every app");
+    }
+    let mut hotkeys = HotkeyRegistration {
+        config,
+        registered: false,
+        follow_focus: !hook.is_invalid(),
+    };
+    hotkeys.update(&*wm);
 
     let mut msg = MSG::default();
     loop {
@@ -251,7 +296,7 @@ fn run_listener(
         // so egui sees the user's next key press.
         if msg.message == WM_USER_PAUSE {
             LISTENER_PAUSED.store(true, Ordering::Release);
-            unregister_hotkeys();
+            hotkeys.unregister();
             continue;
         }
         if msg.message == WM_USER_RESUME {
@@ -260,9 +305,16 @@ fn run_listener(
             // generic "rebind" even when we weren't paused. Re-read
             // config.toml so the hotkeys the user just bound take
             // effect immediately.
-            unregister_hotkeys();
+            hotkeys.unregister();
             if let Ok(fresh) = Config::load() {
-                register_hotkeys(&fresh);
+                hotkeys.config = fresh;
+            }
+            hotkeys.update(&*wm);
+            continue;
+        }
+        if msg.message == WM_USER_FOREGROUND {
+            if !LISTENER_PAUSED.load(Ordering::Acquire) {
+                hotkeys.update(&*wm);
             }
             continue;
         }
@@ -398,8 +450,42 @@ unsafe fn do_register_hotkeys(config: &Config) {
     }
 }
 
-fn register_hotkeys(config: &Config) {
-    unsafe { do_register_hotkeys(config) }
+/// The hotkeys the listener has registered, kept in step with the
+/// config and, with `hotkeys_eve_focus_only`, the foreground window.
+struct HotkeyRegistration {
+    config: Config,
+    registered: bool,
+    /// Whether the foreground hook is installed, i.e. registration can
+    /// follow focus.
+    follow_focus: bool,
+}
+
+impl HotkeyRegistration {
+    /// Register or unregister so the hotkeys are live exactly when they
+    /// should be: always, or only while an EVE client is in front.
+    fn update(&mut self, wm: &dyn WindowManager) {
+        let want = !(self.follow_focus && self.config.hotkeys_eve_focus_only) || eve_has_focus(wm);
+        if want && !self.registered {
+            unsafe { do_register_hotkeys(&self.config) };
+            self.registered = true;
+        } else if !want && self.registered {
+            self.unregister();
+        }
+    }
+
+    fn unregister(&mut self) {
+        unregister_hotkeys();
+        self.registered = false;
+    }
+}
+
+/// Whether the foreground window is an EVE client.
+fn eve_has_focus(wm: &dyn WindowManager) -> bool {
+    let Ok(active) = wm.get_active_window() else {
+        return false;
+    };
+    wm.get_eve_windows()
+        .is_ok_and(|windows| windows.iter().any(|w| w.id == active))
 }
 
 fn unregister_hotkeys() {

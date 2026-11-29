@@ -170,6 +170,7 @@ impl Daemon {
             std::collections::HashMap<String, crate::config::CharacterHotkey>,
             Option<u16>,
             Option<u16>,
+            bool,
         );
         #[cfg(windows)]
         fn hotkey_sig(c: &Config) -> HotkeySig {
@@ -182,6 +183,7 @@ impl Daemon {
                 c.character_hotkeys.clone(),
                 c.toggle_previews_key,
                 c.toggle_previews_modifier,
+                c.hotkeys_eve_focus_only,
             )
         }
         #[cfg(windows)]

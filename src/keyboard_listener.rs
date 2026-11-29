@@ -28,6 +28,8 @@ pub struct KeyboardConfig {
     pub character_hotkeys: HashMap<String, CharacterHotkey>,
     pub toggle_previews_key: Option<u16>,
     pub toggle_previews_modifier: Option<u16>,
+    /// Act on these keys only while an EVE client has focus.
+    pub eve_focus_only: bool,
 }
 
 impl KeyboardConfig {
@@ -43,6 +45,7 @@ impl KeyboardConfig {
             character_hotkeys: c.character_hotkeys.clone(),
             toggle_previews_key: c.toggle_previews_key,
             toggle_previews_modifier: c.toggle_previews_modifier,
+            eve_focus_only: c.hotkeys_eve_focus_only,
         }
     }
 
@@ -109,7 +112,7 @@ impl KeyboardListener {
     ) {
         // Cycling/switching runs on a worker so a slow window-manager
         // round-trip never stalls reading (see `input_actions`).
-        let actions = ActionQueue::spawn("keyboard", wm, state);
+        let actions = ActionQueue::spawn("keyboard", wm, state, Some(live));
         // Every keyboard-capable event node we listen on. Gaming mice and
         // USB receivers expose keyboard interfaces too (for macros), so
         // "the first device with a Tab key" was often a mouse and the real
@@ -313,35 +316,24 @@ impl KeyboardListener {
                     }
 
                     let minimize_inactive = snap.minimize_inactive;
-                    match resolve_binding(&snap, code, &pressed_modifiers) {
-                        // Acts only on the initial press (value == 1) so a
-                        // held key doesn't strobe show/hide on key-repeat.
+                    let action = match resolve_binding(&snap, code, &pressed_modifiers) {
+                        // Only the initial press (value == 1), so a held
+                        // key doesn't strobe show/hide on key-repeat.
                         Some(Bound::TogglePreviews) => {
-                            if event.value() == 1 {
-                                {
-                                    let mut live = live.lock().unwrap();
-                                    live.show_previews = !live.show_previews;
-                                    println!(
-                                        "Preview windows toggled {} via hotkey",
-                                        if live.show_previews { "on" } else { "off" }
-                                    );
-                                }
-                                crate::tray::refresh();
-                            }
+                            (event.value() == 1).then_some(InputAction::TogglePreviews)
                         }
-                        Some(Bound::Forward) => {
-                            actions.push(InputAction::Forward { minimize_inactive });
-                        }
-                        Some(Bound::Backward) => {
-                            actions.push(InputAction::Backward { minimize_inactive });
-                        }
-                        Some(Bound::Character(name)) => {
-                            actions.push(InputAction::SwitchTo {
-                                name,
-                                minimize_inactive,
-                            });
-                        }
-                        None => {}
+                        Some(Bound::Forward) => Some(InputAction::Forward { minimize_inactive }),
+                        Some(Bound::Backward) => Some(InputAction::Backward { minimize_inactive }),
+                        Some(Bound::Character(name)) => Some(InputAction::SwitchTo {
+                            name,
+                            minimize_inactive,
+                        }),
+                        None => None,
+                    };
+                    // The worker checks focus, so a window-manager
+                    // round-trip never stalls reading.
+                    if let Some(action) = action {
+                        actions.push_gated(action, snap.eve_focus_only);
                     }
                 }
             }
@@ -717,6 +709,7 @@ mod tests {
             character_hotkeys: HashMap::new(),
             toggle_previews_key: None,
             toggle_previews_modifier: None,
+            eve_focus_only: false,
         }
     }
 

@@ -160,6 +160,7 @@ forward_key = 15        # TAB key
 backward_key = 15       # TAB key
 backward_modifier = 42  # held with backward_key, so Shift+Tab cycles backward
 # forward_modifier = 56 # optional modifier for forward_key
+hotkeys_eve_focus_only = true # keyboard hotkeys do nothing while another app has focus
 # keyboard_device_path = "/dev/input/eventX" # optional; set it if keybinds don't work
 ```
 

@@ -14,6 +14,7 @@
 //! - they read events with [`fetch_bounded`], which caps one wakeup's
 //!   batch (anything left stays buffered for the next poll).
 
+use crate::config::LiveSettings;
 use crate::cycle_state::CycleState;
 use crate::window_manager::WindowManager;
 use anyhow::Result;
@@ -49,24 +50,35 @@ pub enum InputAction {
         name: String,
         minimize_inactive: bool,
     },
+    /// Show or hide every preview window.
+    TogglePreviews,
+}
+
+/// An action and whether it runs only while an EVE client has focus.
+struct Job {
+    action: InputAction,
+    eve_focus_only: bool,
 }
 
 /// Hands [`InputAction`]s to a worker thread that runs them in order.
 pub struct ActionQueue {
-    tx: SyncSender<InputAction>,
+    tx: SyncSender<Job>,
 }
 
 impl ActionQueue {
-    /// Start the worker. `label` names the thread and log lines.
+    /// Start the worker. `label` names the thread and log lines; `live`
+    /// is what [`InputAction::TogglePreviews`] flips (without it, that
+    /// action does nothing).
     pub fn spawn(
         label: &'static str,
         wm: Arc<dyn WindowManager>,
         state: Arc<Mutex<CycleState>>,
+        live: Option<Arc<Mutex<LiveSettings>>>,
     ) -> Self {
         let (tx, rx) = sync_channel(QUEUE_DEPTH);
         std::thread::Builder::new()
             .name(format!("{label}-actions"))
-            .spawn(move || run_worker(label, rx, wm, state))
+            .spawn(move || run_worker(label, rx, wm, state, live))
             .expect("spawn input action worker");
         Self { tx }
     }
@@ -74,7 +86,17 @@ impl ActionQueue {
     /// Queue `action`; returns false if it was dropped because the worker
     /// is still busy with earlier ones.
     pub fn push(&self, action: InputAction) -> bool {
-        match self.tx.try_send(action) {
+        self.push_gated(action, false)
+    }
+
+    /// Like [`push`](Self::push), but with `eve_focus_only` the worker
+    /// drops the action unless an EVE client has focus when it runs.
+    pub fn push_gated(&self, action: InputAction, eve_focus_only: bool) -> bool {
+        let job = Job {
+            action,
+            eve_focus_only,
+        };
+        match self.tx.try_send(job) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => false,
             // Worker gone (only on panic); nothing useful to do.
@@ -85,12 +107,17 @@ impl ActionQueue {
 
 fn run_worker(
     label: &str,
-    rx: Receiver<InputAction>,
+    rx: Receiver<Job>,
     wm: Arc<dyn WindowManager>,
     state: Arc<Mutex<CycleState>>,
+    live: Option<Arc<Mutex<LiveSettings>>>,
 ) {
-    for action in rx {
-        if let Err(e) = run_action(&*wm, &state, &action) {
+    for Job {
+        action,
+        eve_focus_only,
+    } in rx
+    {
+        if let Err(e) = run_action(&*wm, &state, live.as_deref(), &action, eve_focus_only) {
             eprintln!("{label}: {action:?} failed: {e:#}");
         }
     }
@@ -101,15 +128,31 @@ fn run_worker(
 /// For cycling, the `get_active_window` round-trip is skipped inside the
 /// activation grace window, where `sync_with_active` would no-op anyway,
 /// so it's pure latency on a fast burst. Direct switches always sync.
+///
+/// With `eve_focus_only`, the action is dropped unless the focused
+/// window is an EVE client. Inside the grace window it is: Nicotine just
+/// focused one itself.
 pub fn run_action(
     wm: &dyn WindowManager,
     state: &Mutex<CycleState>,
+    live: Option<&Mutex<LiveSettings>>,
     action: &InputAction,
+    eve_focus_only: bool,
 ) -> Result<()> {
     let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-    let is_switch = matches!(action, InputAction::SwitchTo { .. });
-    if is_switch || !state.in_activation_grace() {
-        if let Ok(active) = wm.get_active_window() {
+    let in_grace = state.in_activation_grace();
+    let check_focus = eve_focus_only && !in_grace;
+    let sync = match action {
+        InputAction::SwitchTo { .. } => true,
+        InputAction::Forward { .. } | InputAction::Backward { .. } => !in_grace,
+        InputAction::TogglePreviews => false,
+    };
+    if check_focus || sync {
+        let active = wm.get_active_window().ok();
+        if check_focus && !active.is_some_and(|id| state.has_window(id)) {
+            return Ok(());
+        }
+        if let Some(active) = active.filter(|_| sync) {
             state.sync_with_active(active);
         }
     }
@@ -120,6 +163,18 @@ pub fn run_action(
             name,
             minimize_inactive,
         } => state.switch_to_character(name, wm, *minimize_inactive),
+        InputAction::TogglePreviews => {
+            if let Some(live) = live {
+                let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
+                live.show_previews = !live.show_previews;
+                println!(
+                    "Preview windows toggled {} via hotkey",
+                    if live.show_previews { "on" } else { "off" }
+                );
+            }
+            crate::tray::refresh();
+            Ok(())
+        }
     }
 }
 
@@ -135,6 +190,8 @@ mod tests {
         activated: Mutex<Vec<u32>>,
         delay: Duration,
         calls: AtomicUsize,
+        /// The focused window; `None` makes `get_active_window` fail.
+        active: Option<u32>,
     }
 
     impl WindowManager for RecordingWm {
@@ -151,7 +208,8 @@ mod tests {
             Ok(())
         }
         fn get_active_window(&self) -> Result<u32> {
-            Ok(0)
+            self.active
+                .ok_or_else(|| anyhow::anyhow!("no focused window"))
         }
         fn minimize_window(&self, _: u32) -> Result<()> {
             Ok(())
@@ -179,7 +237,66 @@ mod tests {
             activated: Mutex::new(Vec::new()),
             delay,
             calls: AtomicUsize::new(0),
+            active: Some(0),
         })
+    }
+
+    fn focused(active: Option<u32>) -> RecordingWm {
+        RecordingWm {
+            activated: Mutex::new(Vec::new()),
+            delay: Duration::ZERO,
+            calls: AtomicUsize::new(0),
+            active,
+        }
+    }
+
+    const FORWARD: InputAction = InputAction::Forward {
+        minimize_inactive: false,
+    };
+
+    #[test]
+    fn eve_focus_only_drops_actions_while_another_app_has_focus() {
+        // Window 9 isn't an EVE client; neither is "nothing focused".
+        for active in [Some(9), None] {
+            let state = three_clients();
+            let live = Mutex::new(LiveSettings {
+                preview_width: 320,
+                preview_height: 180,
+                preview_opacity: 100,
+                display_mode: crate::config::DisplayMode::Previews,
+                positions_locked: false,
+                show_previews: true,
+                hide_active_preview: false,
+                preview_output: None,
+                outputs: Vec::new(),
+            });
+            let wm = focused(active);
+            run_action(&wm, &state, Some(&live), &FORWARD, true).unwrap();
+            run_action(&wm, &state, Some(&live), &InputAction::TogglePreviews, true).unwrap();
+            assert!(wm.activated.lock().unwrap().is_empty(), "{active:?}");
+            assert!(live.lock().unwrap().show_previews, "{active:?}");
+        }
+    }
+
+    #[test]
+    fn eve_focus_only_acts_while_an_eve_client_has_focus() {
+        let state = three_clients();
+        let wm = focused(Some(2));
+        run_action(&wm, &state, None, &FORWARD, true).unwrap();
+        assert_eq!(*wm.activated.lock().unwrap(), vec![3]);
+        // Right after Nicotine's own activation, focus is trusted to be
+        // EVE even if the compositor still reports the old window.
+        let lagging = focused(Some(9));
+        run_action(&lagging, &state, None, &FORWARD, true).unwrap();
+        assert_eq!(*lagging.activated.lock().unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn without_the_gate_actions_run_whatever_has_focus() {
+        let state = three_clients();
+        let wm = focused(Some(9));
+        run_action(&wm, &state, None, &FORWARD, false).unwrap();
+        assert_eq!(wm.activated.lock().unwrap().len(), 1);
     }
 
     fn wait_for(calls: &AtomicUsize, n: usize) {
@@ -193,7 +310,7 @@ mod tests {
     fn worker_runs_actions_in_order() {
         let state = three_clients();
         let rec = wm(Duration::ZERO);
-        let q = ActionQueue::spawn("test", rec.clone(), Arc::clone(&state));
+        let q = ActionQueue::spawn("test", rec.clone(), Arc::clone(&state), None);
         let m = false;
         assert!(q.push(InputAction::Forward {
             minimize_inactive: m
@@ -210,7 +327,7 @@ mod tests {
     #[test]
     fn push_never_blocks_and_drops_when_the_worker_is_busy() {
         let rec = wm(Duration::from_millis(200));
-        let q = ActionQueue::spawn("test", rec.clone(), three_clients());
+        let q = ActionQueue::spawn("test", rec.clone(), three_clients(), None);
         let started = Instant::now();
         let accepted = (0..50)
             .filter(|_| {
