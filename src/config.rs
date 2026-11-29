@@ -54,6 +54,9 @@ pub struct LiveSettings {
     /// away from reappears. Read live so the toggle takes effect without
     /// a restart.
     pub hide_active_preview: bool,
+    /// When true, previews (and the list) are hidden while neither an
+    /// EVE client nor Nicotine's own panel has focus. Read live.
+    pub hide_previews_unless_eve_focused: bool,
     /// Monitor (connector name, e.g. "DP-1") previews are placed on;
     /// `None` = auto (each preview follows its EVE client's monitor).
     /// Applied live by the Wayland preview manager.
@@ -84,6 +87,7 @@ impl LiveSettings {
             positions_locked: config.positions_locked,
             show_previews: config.show_previews,
             hide_active_preview: config.hide_active_preview,
+            hide_previews_unless_eve_focused: config.hide_previews_unless_eve_focused,
             preview_output: config.preview_output.clone(),
             outputs: Vec::new(),
         }))
@@ -151,6 +155,11 @@ pub struct Config {
     /// client.
     #[serde(default = "default_hide_active_preview")]
     pub hide_active_preview: bool,
+    /// When true, hide the previews (and the list) while another app has
+    /// focus, so they only float over EVE. Nicotine's own panel counts
+    /// as EVE here, so preview settings can still be tuned.
+    #[serde(default)]
+    pub hide_previews_unless_eve_focused: bool,
     /// When true, the config panel locks preview width and height to a
     /// single aspect ratio and offers one "size" slider instead of
     /// separate width/height sliders. Purely a panel-side concern — the
@@ -614,6 +623,7 @@ impl Config {
             preview_opacity: default_preview_opacity(),
             show_previews: default_show_previews(),
             hide_active_preview: default_hide_active_preview(),
+            hide_previews_unless_eve_focused: false,
             constrain_aspect: default_constrain_aspect(),
             toggle_previews_key: None,
             toggle_previews_modifier: None,
@@ -760,6 +770,7 @@ mod tests {
             preview_opacity: 100,
             show_previews: true,
             hide_active_preview: false,
+            hide_previews_unless_eve_focused: false,
             constrain_aspect: false,
             toggle_previews_key: None,
             toggle_previews_modifier: None,
@@ -814,6 +825,7 @@ mod tests {
             preview_opacity: 100,
             show_previews: true,
             hide_active_preview: false,
+            hide_previews_unless_eve_focused: false,
             constrain_aspect: false,
             toggle_previews_key: None,
             toggle_previews_modifier: None,
@@ -867,6 +879,7 @@ mod tests {
             preview_opacity: 55,
             show_previews: true,
             hide_active_preview: true,
+            hide_previews_unless_eve_focused: true,
             constrain_aspect: true,
             toggle_previews_key: Some(67),
             toggle_previews_modifier: Some(42),
@@ -889,6 +902,10 @@ mod tests {
         assert!(
             deserialized.hide_active_preview,
             "hide_active_preview must survive a save/load round-trip"
+        );
+        assert!(
+            deserialized.hide_previews_unless_eve_focused,
+            "hide_previews_unless_eve_focused must survive a save/load round-trip"
         );
         assert!(
             deserialized.constrain_aspect,

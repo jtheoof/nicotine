@@ -110,7 +110,8 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
 use crate::config::{DisplayMode, LiveSettings, OutputChoice};
 use crate::cycle_state::CycleState;
 use crate::preview_common::{
-    preview_should_hide, snap_position, DragRect, DragState, DRAG_THRESHOLD_PX, SNAP_THRESHOLD_PX,
+    focus_keeps_previews, preview_should_hide, snap_position, DragRect, DragState, FocusGate,
+    DRAG_THRESHOLD_PX, SNAP_THRESHOLD_PX,
 };
 use crate::preview_positions::PreviewPositions;
 use crate::preview_x11::{
@@ -579,7 +580,7 @@ struct Manager {
     /// failed.
     dmabuf_disabled: bool,
     /// Kept bound so its toplevel events keep flowing.
-    _wlr_manager: Option<ZwlrForeignToplevelManagerV1>,
+    wlr_manager: Option<ZwlrForeignToplevelManagerV1>,
     wlr_toplevels: HashMap<wayland_client::backend::ObjectId, WlrToplevel>,
     /// Themed so previews can show a hand cursor (and a grab cursor while
     /// dragging): `wp_cursor_shape_v1` where the compositor has it, the
@@ -607,6 +608,9 @@ struct Manager {
     next_offset: i32,
     /// Character name of the focused EVE client, if any.
     active_character: Option<String>,
+    /// Whether focus is away from EVE (and the panel), for "hide
+    /// previews if no EVE client is focused".
+    focus_gate: FocusGate,
     capture_interval: Duration,
     title_font: TextFont,
     title_font_px: f32,
@@ -705,7 +709,7 @@ impl Manager {
             dmabuf,
             gbm: None,
             dmabuf_disabled,
-            _wlr_manager: wlr_manager,
+            wlr_manager,
             wlr_toplevels: HashMap::new(),
             pointer: None,
             pointer_over_us: false,
@@ -721,6 +725,7 @@ impl Manager {
             next_id: 1,
             next_offset: 0,
             active_character: None,
+            focus_gate: FocusGate::default(),
             capture_interval: Duration::from_secs(1) / capture_fps,
             title_font,
             title_font_px: font.size_px,
@@ -807,18 +812,24 @@ impl Manager {
     // ---- reconcile -------------------------------------------------------
 
     fn reconcile(&mut self, qh: &QueueHandle<Self>) {
-        let (show, mode, hide_active, width, height, opacity) = {
+        let (show, mode, hide_active, hide_unfocused, width, height, opacity) = {
             let l = self.live.lock_recover();
             (
                 l.show_previews,
                 l.display_mode,
                 l.hide_active_preview,
+                l.hide_previews_unless_eve_focused,
                 l.preview_width,
                 l.preview_height,
                 l.preview_opacity,
             )
         };
-        if !show {
+        // Without wlr-foreign-toplevel there's no focus to go by, so the
+        // setting can't hide anything. Hiding tears the previews down,
+        // like "Show preview windows" off; the periodic reconcile picks
+        // it up once the grace has passed.
+        let focus_hidden = self.wlr_manager.is_some() && self.focus_gate.hides(hide_unfocused);
+        if !show || focus_hidden {
             self.previews.clear();
             self.list = None;
             return;
@@ -2752,13 +2763,15 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Manager {
                 if let Some(a) = t.pending_activated.take() {
                     t.activated = a;
                 }
-                let active = state
-                    .wlr_toplevels
-                    .values()
-                    .find(|t| t.activated)
+                let focused = state.wlr_toplevels.values().find(|t| t.activated);
+                let active = focused
                     .and_then(|t| t.title.strip_prefix("EVE - "))
                     .map(str::to_string);
+                let keeps = focus_keeps_previews(focused.map(|t| t.title.as_str()));
                 state.set_active_character(active);
+                if state.focus_gate.update(keeps) {
+                    state.needs_reconcile = true;
+                }
             }
             Event::OutputEnter { output } => {
                 let t = state.wlr_toplevels.entry(key).or_default();
@@ -3030,6 +3043,7 @@ mod tests {
             positions_locked: true,
             show_previews: true,
             hide_active_preview: false,
+            hide_previews_unless_eve_focused: false,
             preview_output: None,
             outputs: Vec::new(),
         }));
@@ -3184,6 +3198,7 @@ mod tests {
             positions_locked: true,
             show_previews: true,
             hide_active_preview: false,
+            hide_previews_unless_eve_focused: false,
             preview_output: None,
             outputs: Vec::new(),
         }));
