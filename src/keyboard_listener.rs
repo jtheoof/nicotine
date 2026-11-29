@@ -298,7 +298,7 @@ impl KeyboardListener {
                     });
 
                     // Track press/release of modifier-eligible keys.
-                    // Either Shift (Ctrl, Alt) counts. Two keys held for
+                    // Either Shift (Ctrl, Alt, Super) counts. Two keys held for
                     // one modifier then share an entry, so releasing one
                     // forgets it early; holding both is rare enough.
                     let modifier = left_modifier(code);
@@ -418,9 +418,10 @@ enum Bound {
 /// the left ones); any other code unchanged.
 fn left_modifier(code: u16) -> u16 {
     match code {
-        54 => 42,  // KEY_RIGHTSHIFT → KEY_LEFTSHIFT
-        97 => 29,  // KEY_RIGHTCTRL → KEY_LEFTCTRL
-        100 => 56, // KEY_RIGHTALT → KEY_LEFTALT
+        54 => 42,   // KEY_RIGHTSHIFT → KEY_LEFTSHIFT
+        97 => 29,   // KEY_RIGHTCTRL → KEY_LEFTCTRL
+        100 => 56,  // KEY_RIGHTALT → KEY_LEFTALT
+        126 => 125, // KEY_RIGHTMETA → KEY_LEFTMETA
         c => c,
     }
 }
@@ -573,6 +574,7 @@ mod tests {
         assert_eq!(left_modifier(54), 42);
         assert_eq!(left_modifier(97), 29);
         assert_eq!(left_modifier(100), 56);
+        assert_eq!(left_modifier(126), 125);
         assert_eq!(left_modifier(15), 15);
         // A binding saved with a right-hand code still matches.
         let c = cycle_config((15, None), (15, Some(54)));
@@ -767,6 +769,37 @@ mod tests {
             Some(42),
             88,
             &shift_held
+        ));
+    }
+
+    #[test]
+    fn toggle_on_super_e_fires_with_either_super_key() {
+        // Super+E: KEY_E = 18, KEY_LEFTMETA = 125, KEY_RIGHTMETA = 126.
+        // The listener stores the right Super as the left one.
+        assert!(!toggle_previews_should_fire(
+            Some(18),
+            Some(125),
+            18,
+            &held(&[])
+        ));
+        assert!(toggle_previews_should_fire(
+            Some(18),
+            Some(125),
+            18,
+            &held(&[125])
+        ));
+        assert!(toggle_previews_should_fire(
+            Some(18),
+            Some(125),
+            18,
+            &held(&[left_modifier(126)])
+        ));
+        // Alt isn't Super.
+        assert!(!toggle_previews_should_fire(
+            Some(18),
+            Some(125),
+            18,
+            &held(&[56])
         ));
     }
 

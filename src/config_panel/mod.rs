@@ -185,6 +185,10 @@ pub(super) const MODIFIER_CHOICES: &[ModifierChoice] = &[
         code: Some(0x12),
         label: "Alt",
     },
+    ModifierChoice {
+        code: Some(0x5B),
+        label: "Win",
+    }, // VK_LWIN
 ];
 
 #[cfg(unix)]
@@ -205,6 +209,10 @@ pub(super) const MODIFIER_CHOICES: &[ModifierChoice] = &[
         code: Some(56),
         label: "Alt",
     }, // KEY_LEFTALT
+    ModifierChoice {
+        code: Some(125),
+        label: "Super",
+    }, // KEY_LEFTMETA
 ];
 
 pub(super) struct Panel {

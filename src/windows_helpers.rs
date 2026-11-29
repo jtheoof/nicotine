@@ -23,8 +23,8 @@ pub enum CycleDirection {
     Backward,
 }
 
-/// The three keyboard modifiers Win32 RegisterHotKey accepts as a
-/// global hotkey qualifier. `None` is represented by `Option<ModifierKind>::None`
+/// The keyboard modifiers Win32 RegisterHotKey accepts as a global
+/// hotkey qualifier. `None` is represented by `Option<ModifierKind>::None`
 /// at the use site, not a fourth variant — matches the
 /// `Option<u16>` modifier fields in `Config`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -32,6 +32,7 @@ pub enum ModifierKind {
     Shift,
     Ctrl,
     Alt,
+    Win,
 }
 
 /// Map a Win32 VK code to the modifier it represents, or None if the
@@ -45,10 +46,12 @@ pub fn modifier_kind(vk: u16) -> Option<ModifierKind> {
     //   VK_SHIFT   = 0x10, VK_LSHIFT = 0xA0, VK_RSHIFT = 0xA1
     //   VK_CONTROL = 0x11, VK_LCONTROL = 0xA2, VK_RCONTROL = 0xA3
     //   VK_MENU    = 0x12, VK_LMENU = 0xA4, VK_RMENU = 0xA5
+    //   VK_LWIN    = 0x5B, VK_RWIN = 0x5C (no unified Win code)
     match vk {
         0x10 | 0xA0 | 0xA1 => Some(ModifierKind::Shift),
         0x11 | 0xA2 | 0xA3 => Some(ModifierKind::Ctrl),
         0x12 | 0xA4 | 0xA5 => Some(ModifierKind::Alt),
+        0x5B | 0x5C => Some(ModifierKind::Win),
         _ => None,
     }
 }
@@ -192,6 +195,8 @@ mod tests {
         assert_eq!(modifier_kind(0xA3), Some(ModifierKind::Ctrl));
         assert_eq!(modifier_kind(0xA4), Some(ModifierKind::Alt));
         assert_eq!(modifier_kind(0xA5), Some(ModifierKind::Alt));
+        assert_eq!(modifier_kind(0x5B), Some(ModifierKind::Win)); // VK_LWIN
+        assert_eq!(modifier_kind(0x5C), Some(ModifierKind::Win)); // VK_RWIN
     }
 
     #[test]
