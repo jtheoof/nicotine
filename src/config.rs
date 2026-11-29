@@ -168,6 +168,11 @@ pub struct Config {
     /// `None` = no modifier (the bare key toggles).
     #[serde(default)]
     pub toggle_previews_modifier: Option<u16>,
+    /// Keyboard hotkeys (cycling, character jumps, preview toggle) act
+    /// only while an EVE client has focus, so the same keys stay free in
+    /// other apps.
+    #[serde(default)]
+    pub hotkeys_eve_focus_only: bool,
     /// Ordered list of EVE character names. Forward/backward cycling
     /// traverses this order; `switch N` maps target N to entry N-1.
     /// Empty list = cycle through whatever order the window manager
@@ -612,6 +617,7 @@ impl Config {
             constrain_aspect: default_constrain_aspect(),
             toggle_previews_key: None,
             toggle_previews_modifier: None,
+            hotkeys_eve_focus_only: false,
             characters: Vec::new(),
             display_mode: default_display_mode(),
             positions_locked: false,
@@ -757,6 +763,7 @@ mod tests {
             constrain_aspect: false,
             toggle_previews_key: None,
             toggle_previews_modifier: None,
+            hotkeys_eve_focus_only: false,
             characters: Vec::new(),
             display_mode: DisplayMode::Previews,
             positions_locked: false,
@@ -810,6 +817,7 @@ mod tests {
             constrain_aspect: false,
             toggle_previews_key: None,
             toggle_previews_modifier: None,
+            hotkeys_eve_focus_only: false,
             characters: Vec::new(),
             display_mode: DisplayMode::Previews,
             positions_locked: false,
@@ -862,6 +870,7 @@ mod tests {
             constrain_aspect: true,
             toggle_previews_key: Some(67),
             toggle_previews_modifier: Some(42),
+            hotkeys_eve_focus_only: false,
             characters: Vec::new(),
             display_mode: DisplayMode::Previews,
             positions_locked: false,

@@ -504,6 +504,13 @@ fn hotkeys_section(panel: &Panel) -> Element<'_, Message> {
             "Toggle previews shows/hides all preview windows with one key — independent of \
              keyboard cycling. Leave unbound if you don't want it."
         ),
+        checkbox(panel.config.hotkeys_eve_focus_only)
+            .label("Only when an EVE client is focused")
+            .on_toggle(Message::EveFocusOnlyToggled),
+        caption(
+            "Keyboard hotkeys (cycling, toggle previews, character hotkeys) do nothing while \
+             another app has focus, so the same keys stay free there."
+        ),
         checkbox(panel.config.enable_mouse_buttons)
             .label("Cycle on mouse side buttons (XBUTTON1/XBUTTON2)")
             .on_toggle(Message::MouseEnabledToggled),

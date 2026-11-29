@@ -247,6 +247,12 @@ impl CycleState {
             .is_some_and(|t| t.elapsed() < ACTIVATION_GRACE)
     }
 
+    /// Whether `id` is one of the EVE client windows.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn has_window(&self, id: u32) -> bool {
+        self.windows.iter().any(|w| w.id == id)
+    }
+
     pub fn sync_with_active(&mut self, active_window: u32) {
         // Within the grace window after our own activation, the compositor's
         // reported active window may still be the *previous* one — its focus

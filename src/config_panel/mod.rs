@@ -464,6 +464,7 @@ pub(super) enum Message {
     CharacterModifierChanged(String, ModifierChoice),
     ClearCharacterHotkey(String),
     KeyboardEnabledToggled(bool),
+    EveFocusOnlyToggled(bool),
     MouseEnabledToggled(bool),
     ForwardModifierChanged(ModifierChoice),
     BackwardModifierChanged(ModifierChoice),
@@ -596,6 +597,10 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         }
         Message::KeyboardEnabledToggled(v) => {
             panel.config.enable_keyboard_buttons = v;
+            panel.touch();
+        }
+        Message::EveFocusOnlyToggled(v) => {
+            panel.config.hotkeys_eve_focus_only = v;
             panel.touch();
         }
         Message::MouseEnabledToggled(v) => {

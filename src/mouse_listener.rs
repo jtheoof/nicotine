@@ -87,7 +87,7 @@ impl MouseListener {
         let mut devices: Vec<Device> = Vec::new();
         // Cycling runs on a worker so a slow window-manager round-trip
         // never stalls reading (see `input_actions`).
-        let actions = ActionQueue::spawn("mouse", wm, state);
+        let actions = ActionQueue::spawn("mouse", wm, state, None);
         let mut current_dev_key: (Option<String>, Option<String>) = (None, None);
         let mut announced_listening = false;
         let mut announced_idle = false;
