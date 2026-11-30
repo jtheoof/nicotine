@@ -11,13 +11,13 @@
 //! - `alerts` turns the counts into one notification per system, and a
 //!   new one when more threats show up.
 //! - `picker` is the box the user drags over a client's Local member
-//!   list to set the region (the panel's Local tab opens it). While it
+//!   list to set the region (the panel's Threats tab opens it). While it
 //!   is open the scanner looks at the box instead, and the box shows
 //!   what it finds.
 //!
 //! Notify-only: nothing is ever sent to the clients.
 //!
-//! A snapshot (Local tab, or `nicotine local-scan-snapshot`) saves every
+//! A snapshot (Threats tab, or `nicotine local-scan-snapshot`) saves every
 //! client's next frame, and the region with the flags it counted boxed,
 //! under `$XDG_STATE_HOME/nicotine/local-scan`.
 

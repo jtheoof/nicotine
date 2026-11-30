@@ -1,4 +1,4 @@
-//! The Local tab: the Local threat scanner's switch, its region (set by
+//! The Threats tab. Its Local section: the Local threat scanner's switch, its region (set by
 //! dragging a box over an EVE client, see `local_scan::picker`), and what
 //! it sees in each client right now.
 
@@ -12,7 +12,7 @@ use super::ui::{caption, danger, ink, section_header, success};
 use super::{Message, Panel, CAPTION_SIZE};
 
 #[derive(Debug, Clone)]
-pub enum LocalMsg {
+pub enum ThreatsMsg {
     EnabledToggled(bool),
     PickRegion,
     PickApply,
@@ -24,39 +24,39 @@ pub enum LocalMsg {
 }
 
 #[derive(Debug, Default)]
-pub struct LocalTab {
+pub struct ThreatsTab {
     /// The picker is open.
     pub picking: bool,
     /// The last thing to report: Ok(info) or Err(problem).
     pub note: Option<Result<String, String>>,
 }
 
-fn msg(m: LocalMsg) -> Message {
-    Message::Local(m)
+fn msg(m: ThreatsMsg) -> Message {
+    Message::Threats(m)
 }
 
-pub fn update(panel: &mut Panel, m: LocalMsg) {
+pub fn update(panel: &mut Panel, m: ThreatsMsg) {
     match m {
-        LocalMsg::EnabledToggled(on) => {
+        ThreatsMsg::EnabledToggled(on) => {
             panel.config.local_scan.enabled = on;
             panel.touch();
         }
-        LocalMsg::PickRegion => open_picker(panel),
-        LocalMsg::PickApply => send(PickerAction::Apply),
-        LocalMsg::PickCancel => send(PickerAction::Cancel),
-        LocalMsg::Picked(region) => {
-            panel.local.picking = false;
+        ThreatsMsg::PickRegion => open_picker(panel),
+        ThreatsMsg::PickApply => send(PickerAction::Apply),
+        ThreatsMsg::PickCancel => send(PickerAction::Cancel),
+        ThreatsMsg::Picked(region) => {
+            panel.threats.picking = false;
             match region {
                 Some(r) => {
                     panel.config.local_scan.region = Some(r);
                     panel.touch();
-                    panel.local.note = Some(Ok("Region saved.".into()));
+                    panel.threats.note = Some(Ok("Region saved.".into()));
                 }
-                None => panel.local.note = None,
+                None => panel.threats.note = None,
             }
         }
-        LocalMsg::Snapshot => {
-            panel.local.note = Some(if local_scan::request_snapshot() {
+        ThreatsMsg::Snapshot => {
+            panel.threats.note = Some(if local_scan::request_snapshot() {
                 Ok(format!(
                     "Saving every client's next frame to {}",
                     local_scan::snapshot_dir().display()
@@ -65,7 +65,7 @@ pub fn update(panel: &mut Panel, m: LocalMsg) {
                 Err("Nothing is captured: turn the scanner on (or set a region) first.".into())
             });
         }
-        LocalMsg::Poll => {}
+        ThreatsMsg::Poll => {}
     }
 }
 
@@ -89,7 +89,7 @@ fn send(_: PickerAction) {}
 #[cfg(unix)]
 fn open_picker(panel: &mut Panel) {
     let Some(shared) = local_scan::shared() else {
-        panel.local.note = Some(Err("The scanner isn't running in this process.".into()));
+        panel.threats.note = Some(Err("The scanner isn't running in this process.".into()));
         return;
     };
     let done = |region| {
@@ -97,16 +97,16 @@ fn open_picker(panel: &mut Panel) {
     };
     match local_scan::picker::open(shared, panel.config.local_scan.region, done) {
         Ok(()) => {
-            panel.local.picking = true;
-            panel.local.note = None;
+            panel.threats.picking = true;
+            panel.threats.note = None;
         }
-        Err(e) => panel.local.note = Some(Err(e)),
+        Err(e) => panel.threats.note = Some(Err(e)),
     }
 }
 
 #[cfg(not(unix))]
 fn open_picker(panel: &mut Panel) {
-    panel.local.note = Some(Err("Not supported on this platform yet.".into()));
+    panel.threats.note = Some(Err("Not supported on this platform yet.".into()));
 }
 
 fn note<'a>(n: &Result<String, String>) -> Element<'a, Message> {
@@ -126,7 +126,7 @@ fn describe(r: &ScanRegion) -> String {
 
 pub fn view(panel: &Panel) -> Element<'_, Message> {
     let config = &panel.config.local_scan;
-    let tab = &panel.local;
+    let tab = &panel.threats;
 
     let mut watch: Column<'_, Message> = column![
         section_header("Local Threats"),
@@ -140,7 +140,7 @@ pub fn view(panel: &Panel) -> Element<'_, Message> {
         ),
         checkbox(config.enabled)
             .label("Watch Local for threats")
-            .on_toggle(|on| msg(LocalMsg::EnabledToggled(on))),
+            .on_toggle(|on| msg(ThreatsMsg::EnabledToggled(on))),
     ]
     .spacing(8);
 
@@ -154,8 +154,8 @@ pub fn view(panel: &Panel) -> Element<'_, Message> {
     watch = watch.push(region_line);
     let buttons = if tab.picking {
         row![
-            button(text("Apply")).on_press(msg(LocalMsg::PickApply)),
-            button(text("Cancel")).on_press(msg(LocalMsg::PickCancel)),
+            button(text("Apply")).on_press(msg(ThreatsMsg::PickApply)),
+            button(text("Cancel")).on_press(msg(ThreatsMsg::PickCancel)),
         ]
     } else {
         row![
@@ -164,8 +164,8 @@ pub fn view(panel: &Panel) -> Element<'_, Message> {
             } else {
                 "Set region…"
             }))
-            .on_press(msg(LocalMsg::PickRegion)),
-            button(text("Save snapshot")).on_press(msg(LocalMsg::Snapshot)),
+            .on_press(msg(ThreatsMsg::PickRegion)),
+            button(text("Save snapshot")).on_press(msg(ThreatsMsg::Snapshot)),
         ]
     };
     watch = watch.push(buttons.spacing(8).align_y(Alignment::Center));
