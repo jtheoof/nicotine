@@ -888,8 +888,8 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                 UiRequest::ClientsStopping => {
                     sync_tab::update(panel, sync_tab::SyncMsg::ClientsStopping);
                 }
-                UiRequest::LocalRegionPicked(region) => {
-                    threats_tab::update(panel, threats_tab::ThreatsMsg::Picked(region));
+                UiRequest::RegionPicked(watch, region) => {
+                    threats_tab::update(panel, threats_tab::ThreatsMsg::Picked(watch, region));
                 }
             }
         }
@@ -986,7 +986,7 @@ fn subscription(panel: &Panel) -> Subscription<Message> {
         );
     }
     // The Threats tab's per-client status changes on its own.
-    if panel.active_tab == Tab::Threats || panel.threats.picking {
+    if panel.active_tab == Tab::Threats || panel.threats.picking.is_some() {
         subs.push(
             iced::time::every(Duration::from_secs(1))
                 .map(|_| Message::Threats(threats_tab::ThreatsMsg::Poll)),

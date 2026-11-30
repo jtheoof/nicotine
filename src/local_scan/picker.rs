@@ -1,6 +1,6 @@
-//! The Local threat region picker: a box drawn over an EVE client that
-//! the user drags over the Local member list's standing flags and resizes
-//! by its edges, then applies.
+//! The region picker: a box drawn over an EVE client that the user drags
+//! over the Local member list's standing flags, or over the
+//! overview's tabs and first columns, resizes by its edges, then applies.
 //!
 //! One full-output layer surface (transparent, on the overlay layer, so
 //! it is above fullscreen clients) holds the box as a subsurface: moving
@@ -8,9 +8,10 @@
 //! surface takes input only over the box and its title strip, so the
 //! client underneath stays usable.
 //!
-//! While the picker is open the scanner looks at the box (in every
-//! client: they share one layout) and the box outlines the flags it
-//! finds in the client under it, with the count in the strip. Apply hands
+//! While the picker is open its watcher looks at the box (in every
+//! client: they share one layout) and the box outlines what it finds in
+//! the client under it (flags; the selected tab's line and the entries),
+//! with the count in the strip. Apply hands
 //! the region, relative to that client's window and with the window's
 //! size, to the panel, which saves it.
 //!
@@ -62,7 +63,7 @@ use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
-use super::{threats_label, Shared, STALE};
+use super::{threats_label, Shared, Watch, STALE};
 use crate::config::ScanRegion;
 use crate::text_render::{self, Antialias, TextFont, TextMask};
 
@@ -278,17 +279,27 @@ fn region_for(b: &Rect, win: &Rect) -> Option<ScanRegion> {
         width: r.w as u32,
         height: r.h as u32,
         client: Some([win.w as u32, win.h as u32]),
+        tab_line: None,
     })
 }
 
-/// A starting box when no region is saved: a narrow column on the left
-/// third of the window, where EVE's chat windows usually sit.
-fn default_box(win: &Rect) -> Rect {
-    Rect {
-        x: win.x + win.w / 10,
-        y: win.y + win.h / 3,
-        w: 40,
-        h: win.h / 3,
+/// A starting box when no region is saved: for Local, a narrow column on
+/// the left third of the window, where EVE's chat windows usually sit;
+/// for the overview, a column at the top right, where it usually sits.
+fn default_box(watch: Watch, win: &Rect) -> Rect {
+    match watch {
+        Watch::Local => Rect {
+            x: win.x + win.w / 10,
+            y: win.y + win.h / 3,
+            w: 40,
+            h: win.h / 3,
+        },
+        Watch::Grid => Rect {
+            x: win.x + win.w * 3 / 4,
+            y: win.y + win.h / 10,
+            w: win.w / 5,
+            h: win.h / 3,
+        },
     }
 }
 
@@ -419,11 +430,12 @@ fn cursor_for(hit: Hit) -> CursorIcon {
     }
 }
 
-/// Open the picker over the most recently focused visible EVE client,
-/// with `saved` as the starting box. `done` gets the region on Apply,
-/// `None` on Cancel.
+/// Open the picker for `watch` over the most recently focused visible EVE
+/// client, with `saved` as the starting box. `done` gets the region on
+/// Apply, `None` on Cancel.
 pub fn open(
     shared: Arc<Shared>,
+    watch: Watch,
     saved: Option<ScanRegion>,
     done: impl FnOnce(Option<ScanRegion>) + Send + 'static,
 ) -> Result<(), String> {
@@ -441,13 +453,13 @@ pub fn open(
         .ok_or("Can't find the EVE client's monitor.")?;
     let start = saved
         .map(|r| box_for(&r, &win.rect))
-        .unwrap_or_else(|| default_box(&win.rect));
+        .unwrap_or_else(|| default_box(watch, &win.rect));
     let (tx, rx) = mpsc::channel();
     *PICKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     std::thread::Builder::new()
         .name("local-scan-picker".into())
         .spawn(move || {
-            let result = match Picker::connect(shared.clone(), rx, monitor, win, start) {
+            let result = match Picker::connect(shared.clone(), watch, rx, monitor, win, start) {
                 Ok((mut queue, mut picker)) => match picker.run(&mut queue) {
                     Ok(r) => r,
                     Err(e) => {
@@ -460,7 +472,7 @@ pub fn open(
                     None
                 }
             };
-            shared.set_trial(None);
+            shared.set_trial(watch, None);
             *PICKER.lock().unwrap_or_else(|e| e.into_inner()) = None;
             done(result);
         })
@@ -498,6 +510,7 @@ struct Picker {
     pointer: Option<ThemedPointer>,
     configured: bool,
     shared: Arc<Shared>,
+    watch: Watch,
     cmds: Receiver<PickerCommand>,
     monitor: Monitor,
     win: Win,
@@ -514,6 +527,7 @@ struct Picker {
 impl Picker {
     fn connect(
         shared: Arc<Shared>,
+        watch: Watch,
         cmds: Receiver<PickerCommand>,
         monitor: Monitor,
         win: Win,
@@ -551,6 +565,7 @@ impl Picker {
             pointer: None,
             configured: false,
             shared,
+            watch,
             cmds,
             monitor,
             win,
@@ -585,7 +600,10 @@ impl Picker {
             &qh,
             surface,
             Layer::Overlay,
-            Some("nicotine-local-region"),
+            Some(match self.watch {
+                Watch::Local => "nicotine-local-region",
+                Watch::Grid => "nicotine-grid-region",
+            }),
             Some(&output),
         );
         layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT | Anchor::BOTTOM);
@@ -648,7 +666,19 @@ impl Picker {
 
     fn finish(&mut self, cmd: PickerCommand) {
         self.result = Some(match cmd {
-            PickerCommand::Apply => region_for(&self.rect, &self.win.rect),
+            PickerCommand::Apply => {
+                let region = region_for(&self.rect, &self.win.rect);
+                // The overview's tabs, as read in the box, are set up:
+                // where they are and what they look like.
+                match (self.watch, region) {
+                    (Watch::Grid, Some(r)) => {
+                        let (r, n) = self.shared.set_up_tabs(&self.win.character, r);
+                        println!("Grid scan: {n} overview tab(s) set up in the new region");
+                        Some(r)
+                    }
+                    _ => region,
+                }
+            }
             PickerCommand::Cancel => None,
         });
     }
@@ -665,7 +695,7 @@ impl Picker {
             }
         }
         self.shared
-            .set_trial(region_for(&self.rect, &self.win.rect));
+            .set_trial(self.watch, region_for(&self.rect, &self.win.rect));
     }
 
     /// Keep the box (and its strip) on the monitor.
@@ -683,26 +713,55 @@ impl Picker {
             return "Move the box over an EVE client".into();
         }
         let name = &self.win.character;
-        match self.shared.status().get(name) {
-            Some(s) if s.last_shot.elapsed() < STALE => match s.threats {
-                Some(n) => format!("{name}: {}", threats_label(n)),
-                None => format!("{name}: box outside the frame"),
+        let seen = match self.watch {
+            Watch::Local => match self.shared.status().get(name) {
+                Some(s) if s.last_shot.elapsed() < STALE => Some(s.threats.map(threats_label)),
+                _ => None,
             },
-            _ => format!("{name}: waiting for frames…"),
+            Watch::Grid => match self.shared.grid_status().get(name) {
+                Some(s) if s.fresh() => Some(Some(match s.picked {
+                    0 => s.view.describe(),
+                    1 => format!("{} · 1 tab", s.view.describe()),
+                    n => format!("{} · {n} tabs", s.view.describe()),
+                })),
+                _ => None,
+            },
+        };
+        match seen {
+            Some(Some(what)) => format!("{name}: {what}"),
+            Some(None) => format!("{name}: box outside the frame"),
+            None => format!("{name}: waiting for frames…"),
+        }
+    }
+
+    /// What the scanner found in the client under the box, as (x, y,
+    /// width, height) relative to the region, in client window units.
+    fn marks(&self) -> Option<Vec<[f32; 4]>> {
+        let name = &self.win.character;
+        match self.watch {
+            Watch::Local => self
+                .shared
+                .status()
+                .remove(name)
+                .filter(|s| s.last_shot.elapsed() < STALE)
+                .map(|s| s.flags),
+            Watch::Grid => self
+                .shared
+                .grid_status()
+                .remove(name)
+                .filter(|s| s.fresh())
+                .map(|s| s.marks),
         }
     }
 
     fn draw(&mut self) {
         let status = self.status_text();
-        let flags: Vec<[f32; 4]> = match (
-            region_for(&self.rect, &self.win.rect),
-            self.shared.status().get(&self.win.character),
-        ) {
-            (Some(region), Some(s)) if s.last_shot.elapsed() < STALE => {
+        let flags: Vec<[f32; 4]> = match (region_for(&self.rect, &self.win.rect), self.marks()) {
+            (Some(region), Some(marks)) => {
                 // Region origin in box coordinates (below the strip).
                 let ox = (self.win.rect.x + region.x as i32 - self.rect.x) as f32;
                 let oy = (self.win.rect.y + region.y as i32 - self.rect.y + STRIP_H) as f32;
-                s.flags
+                marks
                     .iter()
                     .map(|f| [ox + f[0], oy + f[1], f[2], f[3]])
                     .collect()
@@ -769,7 +828,7 @@ impl Picker {
         fill(canvas, (0, STRIP_H, 2, bh), border);
         fill(canvas, (bw - 2, STRIP_H, 2, bh), border);
 
-        // The flags the scanner found, outlined.
+        // What the scanner found, outlined.
         let flag = opaque(FLAG);
         for f in &flags {
             let x0 = f[0].floor() as i32 - 1;
@@ -830,7 +889,7 @@ impl Picker {
                     if r != self.rect {
                         self.rect = r;
                         self.shared
-                            .set_trial(region_for(&self.rect, &self.win.rect));
+                            .set_trial(self.watch, region_for(&self.rect, &self.win.rect));
                         self.dirty = true;
                     }
                 } else {

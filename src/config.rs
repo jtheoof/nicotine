@@ -283,7 +283,10 @@ pub struct Config {
     pub sync: SyncSettings,
     /// Watch the Local member list and alert on non-friendly pilots.
     #[serde(default)]
-    pub local_scan: LocalScanSettings,
+    pub local_scan: ScanSettings,
+    /// Grid scan: watch the overview and alert on new entries.
+    #[serde(default)]
+    pub grid_scan: ScanSettings,
 }
 
 /// A rectangle of an EVE client's window (top-left origin), in the
@@ -299,6 +302,11 @@ pub struct ScanRegion {
     /// frame pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<[u32; 2]>,
+    /// Grid scan only: how far below the region's top the overview's
+    /// selected tab line is, in the region's units, as found when the
+    /// region was applied. The scan looks for the line there only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_line: Option<u32>,
 }
 
 impl ScanRegion {
@@ -320,21 +328,57 @@ impl ScanRegion {
     }
 }
 
-/// `[local_scan]` table: the Local scanner.
+/// `[local_scan]` and `[grid_scan]` tables: a watcher of one part of
+/// every client's window.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LocalScanSettings {
+pub struct ScanSettings {
     #[serde(default)]
     pub enabled: bool,
-    /// The part of every client's frame holding the standing flags of
-    /// the Local member list. Clients share one layout (the Sync tab).
+    /// The part of every client's frame to watch: the standing flags of
+    /// the Local member list, or the overview's tabs and first
+    /// columns. Clients share one layout (the Sync tab).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<ScanRegion>,
     /// Per-character regions, for clients whose layout differs.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub regions: std::collections::HashMap<String, ScanRegion>,
+    /// How urgent its alerts are (`notify-send --urgency`): critical by
+    /// default, which most notification daemons keep until dismissed.
+    #[serde(default)]
+    pub urgency: crate::notify::Urgency,
+    /// Grid scan only: the overview's tabs, left to right, as found when
+    /// the region was applied; their names and which of them alert. With
+    /// none set to alert, the first (leftmost) tab does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<OverviewTab>,
 }
 
-impl LocalScanSettings {
+/// `[[grid_scan.tabs]]`: an overview tab, known by where its label is in
+/// the region and by the label's look (see `local_scan::overview::Label`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverviewTab {
+    /// Its name in alerts; empty, "Tab N" (N counting from the left).
+    #[serde(default)]
+    pub name: String,
+    /// Where the label's text is, on a 32x8 grid, as 64 hex digits.
+    pub grid: String,
+    /// The label text's average colour.
+    pub colour: [u8; 3],
+    /// New entries on this tab alert.
+    #[serde(default)]
+    pub alert: bool,
+    /// How the look was read (`local_scan::overview::LABEL_VERSION`): one
+    /// read another way is ignored until the tab is saved again.
+    #[serde(default)]
+    pub version: u32,
+    /// Where its label is across the region: from its left to its right
+    /// edge, in the region's units from the region's left. Unset, the tab
+    /// was saved before the tabs were set up with the region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<[u32; 2]>,
+}
+
+impl ScanSettings {
     /// Where to look in `character`'s client.
     #[cfg_attr(not(unix), allow(dead_code))] // only the Wayland grabber crops
     pub fn region_for(&self, character: &str) -> Option<ScanRegion> {
@@ -672,7 +716,8 @@ impl Config {
             main_character: None,
             eve_settings_dir: None,
             sync: SyncSettings::default(),
-            local_scan: LocalScanSettings::default(),
+            local_scan: ScanSettings::default(),
+            grid_scan: ScanSettings::default(),
         }
     }
 
@@ -747,6 +792,7 @@ mod tests {
             width: 20,
             height: 300,
             client: Some([1280, 720]),
+            tab_line: None,
         };
         // Same size: as is. Twice the pixels (UI scale 2): doubled.
         assert_eq!(r.in_frame(1280, 720), Some((10, 100, 20, 300)));
@@ -776,7 +822,8 @@ mod tests {
             main_character: None,
             eve_settings_dir: None,
             sync: SyncSettings::default(),
-            local_scan: LocalScanSettings::default(),
+            local_scan: ScanSettings::default(),
+            grid_scan: ScanSettings::default(),
             eve_width: 1000,
             eve_height: 1080,
             enable_mouse_buttons: true,
@@ -832,7 +879,8 @@ mod tests {
             main_character: None,
             eve_settings_dir: None,
             sync: SyncSettings::default(),
-            local_scan: LocalScanSettings::default(),
+            local_scan: ScanSettings::default(),
+            grid_scan: ScanSettings::default(),
             eve_width: 1000,
             eve_height: 1080,
             enable_mouse_buttons: true,
@@ -887,7 +935,8 @@ mod tests {
             main_character: None,
             eve_settings_dir: None,
             sync: SyncSettings::default(),
-            local_scan: LocalScanSettings::default(),
+            local_scan: ScanSettings::default(),
+            grid_scan: ScanSettings::default(),
             eve_width: 4147,
             eve_height: 2160,
             enable_mouse_buttons: true,
@@ -1044,5 +1093,50 @@ mod tests {
         distinct.migrate_modifier_key();
         assert_eq!(distinct.backward_modifier, None);
         assert_eq!(distinct.modifier_key, None);
+    }
+
+    #[test]
+    fn alert_urgency_reads_and_defaults_to_critical() {
+        use crate::notify::Urgency;
+        let s: ScanSettings = toml::from_str("enabled = true").unwrap();
+        assert_eq!(s.urgency, Urgency::Critical);
+        for (text, u) in [("low", Urgency::Low), ("normal", Urgency::Normal)] {
+            let s: ScanSettings = toml::from_str(&format!("urgency = \"{text}\"")).unwrap();
+            assert_eq!(s.urgency, u);
+            assert!(toml::to_string(&s)
+                .unwrap()
+                .contains(&format!("urgency = \"{text}\"")));
+        }
+    }
+
+    #[test]
+    fn the_tab_setup_reads_back() {
+        let s: ScanSettings = toml::from_str(
+            r#"
+            [region]
+            x = 1
+            y = 2
+            width = 300
+            height = 400
+            tab_line = 24
+
+            [[tabs]]
+            name = ""
+            grid = "00"
+            colour = [1, 2, 3]
+            span = [5, 40]
+
+            [[tabs]]
+            name = "Combat"
+            grid = "00"
+            colour = [1, 2, 3]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(s.region.unwrap().tab_line, Some(24));
+        assert_eq!(s.tabs[0].span, Some([5, 40]));
+        assert_eq!(s.tabs[1].span, None);
+        let back: ScanSettings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
     }
 }

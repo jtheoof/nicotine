@@ -8,18 +8,38 @@
 //!
 //! Windows has no notifications yet: `send` does nothing there.
 
-/// How urgent a notification is. Daemons usually keep critical ones on
-/// screen until they are dismissed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How urgent a notification is: `notify-send --urgency`. Daemons
+/// usually keep critical ones on screen until they are dismissed, close
+/// the others after a few seconds, and let only critical ones through Do
+/// Not Disturb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Urgency {
+    Low,
     Normal,
+    #[default]
     Critical,
+}
+
+impl Urgency {
+    pub const ALL: [Urgency; 3] = [Urgency::Low, Urgency::Normal, Urgency::Critical];
+}
+
+impl std::fmt::Display for Urgency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Urgency::Low => "Low",
+            Urgency::Normal => "Normal",
+            Urgency::Critical => "Critical",
+        })
+    }
 }
 
 /// Show a notification titled `summary` with `body` under it.
 #[cfg(unix)]
 pub fn send(summary: &str, body: &str, urgency: Urgency) {
     let urgency = match urgency {
+        Urgency::Low => "--urgency=low",
         Urgency::Normal => "--urgency=normal",
         Urgency::Critical => "--urgency=critical",
     };

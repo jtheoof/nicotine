@@ -1,4 +1,5 @@
-//! Grab EVE client frames on Wayland, a few times a second per system.
+//! Grab EVE client frames on Wayland: a few times a second per system for
+//! Local, about once a second per client for the overview.
 //!
 //! Its own Wayland connection, independent of the previews (which may be
 //! off): `ext_foreign_toplevel_list_v1` finds the "EVE - <name>" windows
@@ -38,7 +39,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
     ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
 };
 
-use super::{Shared, Shot};
+use super::{Crop, Shared, Shot, Watch};
 
 /// How often the event loop wakes up to start captures.
 const TICK: Duration = Duration::from_millis(100);
@@ -252,11 +253,17 @@ impl Grabber {
         if !self.shared.wanted() {
             return;
         }
+        let local = self.shared.watching(Watch::Local);
+        let grid_gap = self.shared.grid_gap();
         for (id, s) in &mut self.sessions {
-            if s.frame.is_some()
-                || s.last_start.is_some_and(|t| t.elapsed() < s.gap)
-                || self.shared.resting(&s.character)
-            {
+            if s.frame.is_some() {
+                continue;
+            }
+            let since = s.last_start.map_or(Duration::MAX, |t| t.elapsed());
+            // Local: its turn in its system. The overview: every client.
+            let local_due = local && since >= s.gap && !self.shared.resting(&s.character);
+            let grid_due = grid_gap.is_some_and(|gap| since >= gap);
+            if !local_due && !grid_due {
                 continue;
             }
             let Some(buf) = &s.buffer else {
@@ -326,25 +333,34 @@ impl Grabber {
         };
         let (width, height) = (buf.width, buf.height);
         let bytes: &[u8] = buf.pool.mmap();
-        let region = self.shared.region_for(&s.character);
-        let trial = region.is_some_and(|(_, trial)| trial);
-        let scale = match region.and_then(|(r, _)| r.client) {
-            Some([cw, ch]) if cw > 0 && ch > 0 => {
-                (width as f32 / cw as f32, height as f32 / ch as f32)
-            }
-            _ => (1.0, 1.0),
+        let shared = &self.shared;
+        let crop = |watch| {
+            shared.watching(watch).then(|| {
+                let region = shared.region_for(watch, &s.character);
+                let scale = match region.and_then(|(r, _)| r.client) {
+                    Some([cw, ch]) if cw > 0 && ch > 0 => {
+                        (width as f32 / cw as f32, height as f32 / ch as f32)
+                    }
+                    _ => (1.0, 1.0),
+                };
+                Crop {
+                    image: region
+                        .and_then(|(r, _)| r.in_frame(width, height))
+                        .map(|(x, y, w, h)| bgrx_to_rgb(bytes, width, x, y, w, h)),
+                    scale,
+                    trial: region.is_some_and(|(_, trial)| trial),
+                    region: region.map(|(r, _)| r),
+                }
+            })
         };
-        let crop = region
-            .and_then(|(r, _)| r.in_frame(width, height))
-            .map(|(x, y, w, h)| bgrx_to_rgb(bytes, width, x, y, w, h));
+        let (local, grid) = (crop(Watch::Local), crop(Watch::Grid));
         let full =
             std::mem::take(&mut s.snapshot).then(|| bgrx_to_rgb(bytes, width, 0, 0, width, height));
         let _ = self.shots.send(Shot {
             character: s.character.clone(),
             size: (width, height),
-            crop,
-            scale,
-            trial,
+            local,
+            grid,
             full,
         });
     }

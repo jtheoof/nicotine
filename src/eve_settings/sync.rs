@@ -404,38 +404,7 @@ pub fn backup_root() -> PathBuf {
 
 /// The local time as `YYYYmmdd-HHMMSS`.
 fn timestamp() -> String {
-    let secs = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    #[cfg(unix)]
-    let secs = {
-        // Shift to local time with the C library's zone rules.
-        let t = secs as nix::libc::time_t;
-        let mut tm: nix::libc::tm = unsafe { std::mem::zeroed() };
-        if unsafe { !nix::libc::localtime_r(&t, &mut tm).is_null() } {
-            secs + tm.tm_gmtoff as i64
-        } else {
-            secs
-        }
-    };
-    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}{m:02}{d:02}-{:02}{:02}{:02}",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
+    crate::clock::LocalTime::now().compact()
 }
 
 /// Write `data` to `path` through a temporary file in the same folder,

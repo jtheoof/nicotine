@@ -8,6 +8,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod audio;
+mod clock;
 mod config;
 mod config_panel;
 mod cycle_state;
@@ -448,11 +449,11 @@ fn main() -> Result<()> {
 
         "local-scan-snapshot" => match ipc::request("local-scan-snapshot") {
             Ok(reply) if reply == "ok" => {
-                println!("Saving every EVE client's next frame for the Local scanner;");
-                println!("the daemon log says where (usually ~/.local/state/nicotine/local-scan).");
+                println!("Saving every EVE client's next frame for the threat watchers;");
+                println!("the daemon log says where (usually ~/.local/state/nicotine/scan).");
             }
             Ok(_) => println!(
-                "The Local scanner isn't capturing: set `enabled = true` under [local_scan] in config.toml"
+                "Nothing is captured: set `enabled = true` under [local_scan] or [grid_scan] in config.toml"
             ),
             Err(e) => println!("Nicotine isn't running ({e})"),
         },
@@ -509,7 +510,7 @@ fn main() -> Result<()> {
                 println!("Advanced:");
                 println!("  nicotine daemon        - Start daemon only (headless)");
                 println!("  nicotine list          - Print detected EVE clients (diagnostic)");
-                println!("  nicotine local-scan-snapshot - Save each client's frame for the Local scanner");
+                println!("  nicotine local-scan-snapshot - Save each client's frame for the threat watchers");
                 println!(
                     "  nicotine active        - Print currently-focused EVE client (diagnostic)"
                 );
