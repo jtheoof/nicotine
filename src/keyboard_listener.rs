@@ -28,6 +28,8 @@ pub struct KeyboardConfig {
     pub character_hotkeys: HashMap<String, CharacterHotkey>,
     pub toggle_previews_key: Option<u16>,
     pub toggle_previews_modifier: Option<u16>,
+    pub toggle_threats_key: Option<u16>,
+    pub toggle_threats_modifier: Option<u16>,
     /// Act on these keys only while an EVE client has focus.
     pub eve_focus_only: bool,
 }
@@ -45,16 +47,21 @@ impl KeyboardConfig {
             character_hotkeys: c.character_hotkeys.clone(),
             toggle_previews_key: c.toggle_previews_key,
             toggle_previews_modifier: c.toggle_previews_modifier,
+            toggle_threats_key: c.toggle_threats_key,
+            toggle_threats_modifier: c.toggle_threats_modifier,
             eve_focus_only: c.hotkeys_eve_focus_only,
         }
     }
 
     /// Whether the listener has any reason to stay attached to the input
     /// device. It can idle (and release the device) only when cycling is
-    /// off AND no character hotkeys AND no preview-toggle key are bound —
+    /// off AND no character hotkeys AND no toggle key are bound —
     /// otherwise a press it cares about would be missed.
     fn has_work(&self) -> bool {
-        self.enable || !self.character_hotkeys.is_empty() || self.toggle_previews_key.is_some()
+        self.enable
+            || !self.character_hotkeys.is_empty()
+            || self.toggle_previews_key.is_some()
+            || self.toggle_threats_key.is_some()
     }
 }
 
@@ -212,6 +219,7 @@ impl KeyboardListener {
                 snap.forward_modifier,
                 snap.backward_modifier,
                 snap.toggle_previews_modifier,
+                snap.toggle_threats_modifier,
             ]
             .into_iter()
             .flatten()
@@ -322,6 +330,9 @@ impl KeyboardListener {
                         Some(Bound::TogglePreviews) => {
                             (event.value() == 1).then_some(InputAction::TogglePreviews)
                         }
+                        Some(Bound::ToggleThreats) => {
+                            (event.value() == 1).then_some(InputAction::ToggleThreats)
+                        }
                         Some(Bound::Forward) => Some(InputAction::Forward { minimize_inactive }),
                         Some(Bound::Backward) => Some(InputAction::Backward { minimize_inactive }),
                         Some(Bound::Character(name)) => Some(InputAction::SwitchTo {
@@ -409,6 +420,7 @@ impl KeyboardListener {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Bound {
     TogglePreviews,
+    ToggleThreats,
     Forward,
     Backward,
     Character(String),
@@ -432,8 +444,8 @@ fn left_modifier(code: u16) -> u16 {
 /// modifier wins when that modifier is held, so Tab → forward and
 /// Shift+Tab → backward both work, and Shift+F1 → Alpha beats F1 → Beta.
 /// A binding without one fires on its bare key whatever else is held.
-/// Ties go to the preview toggle, then forward, then backward, then
-/// characters by name. Cycle keys count only while cycling is enabled;
+/// Ties go to the preview toggle, then the threat toggle, then forward,
+/// then backward, then characters by name. Cycle keys count only while cycling is enabled;
 /// a character key of 0 is the panel's placeholder (modifier picked,
 /// no key yet) and never matches.
 fn resolve_binding(
@@ -462,6 +474,10 @@ fn resolve_binding(
         .toggle_previews_key
         .map(|k| (k, snap.toggle_previews_modifier, Bound::TogglePreviews))
         .into_iter()
+        .chain(
+            snap.toggle_threats_key
+                .map(|k| (k, snap.toggle_threats_modifier, Bound::ToggleThreats)),
+        )
         .chain(cycle)
         .chain(characters);
 
@@ -711,6 +727,8 @@ mod tests {
             character_hotkeys: HashMap::new(),
             toggle_previews_key: None,
             toggle_previews_modifier: None,
+            toggle_threats_key: None,
+            toggle_threats_modifier: None,
             eve_focus_only: false,
         }
     }
@@ -728,6 +746,28 @@ mod tests {
         let mut c = idle_config();
         c.toggle_previews_key = Some(88);
         assert!(c.has_work());
+    }
+
+    #[test]
+    fn the_threat_toggle_key_keeps_the_listener_and_fires() {
+        let mut c = idle_config();
+        c.toggle_threats_key = Some(20); // T
+        c.toggle_threats_modifier = Some(125); // Super
+        assert!(c.has_work());
+        let none = HashSet::new();
+        let right_super: HashSet<u16> = [left_modifier(126)].into_iter().collect();
+        assert_eq!(resolve_binding(&c, 20, &none), None);
+        assert_eq!(
+            resolve_binding(&c, 20, &right_super),
+            Some(Bound::ToggleThreats)
+        );
+        // Super+T toggles threats while bare T still toggles previews.
+        c.toggle_previews_key = Some(20);
+        assert_eq!(resolve_binding(&c, 20, &none), Some(Bound::TogglePreviews));
+        assert_eq!(
+            resolve_binding(&c, 20, &right_super),
+            Some(Bound::ToggleThreats)
+        );
     }
 
     #[test]

@@ -44,6 +44,7 @@ pub(super) enum CaptureTarget {
     ForwardKey,
     BackwardKey,
     TogglePreviews,
+    ToggleThreats,
     Character(String),
 }
 
@@ -417,6 +418,7 @@ impl Panel {
                 CaptureTarget::ForwardKey => self.config.forward_key = vk,
                 CaptureTarget::BackwardKey => self.config.backward_key = vk,
                 CaptureTarget::TogglePreviews => self.config.toggle_previews_key = Some(vk),
+                CaptureTarget::ToggleThreats => self.config.toggle_threats_key = Some(vk),
                 CaptureTarget::Character(name) => {
                     let modifier = self
                         .config
@@ -492,6 +494,8 @@ pub(super) enum Message {
     BackwardModifierChanged(ModifierChoice),
     ClearTogglePreviews,
     TogglePreviewsModifierChanged(ModifierChoice),
+    ClearToggleThreats,
+    ToggleThreatsModifierChanged(ModifierChoice),
     StartCapture(CaptureTarget),
     TabSelected(Tab),
     GrabRow(usize),
@@ -646,6 +650,15 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         }
         Message::TogglePreviewsModifierChanged(choice) => {
             panel.config.toggle_previews_modifier = choice.code;
+            panel.touch();
+        }
+        Message::ClearToggleThreats => {
+            panel.config.toggle_threats_key = None;
+            panel.config.toggle_threats_modifier = None;
+            panel.touch();
+        }
+        Message::ToggleThreatsModifierChanged(choice) => {
+            panel.config.toggle_threats_modifier = choice.code;
             panel.touch();
         }
         Message::StartCapture(target) => {

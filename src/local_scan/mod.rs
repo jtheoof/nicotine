@@ -53,7 +53,7 @@ use image::RgbImage;
 use crate::clock::LocalTime;
 use crate::config::{Config, OverviewTab, ScanRegion, ScanSettings};
 use crate::eve_settings::layout::Layout;
-use crate::notify;
+use crate::notify::{self, Urgency};
 use alerts::{Alerts, Client, Samples, HOLD};
 use systems::SystemTracker;
 
@@ -81,6 +81,8 @@ const KEEP_SCANS: Duration = Duration::from_secs(7 * 24 * 3600);
 /// How long a client's selected tab label is trusted while its line
 /// stays put (it is read to tell whether the tabs changed).
 const RELABEL: Duration = Duration::from_secs(5);
+/// How long after a pause the alerts wait for every client's frames.
+const RESUME_GRACE: Duration = Duration::from_secs(2);
 /// How often config.toml is re-read.
 const RELOAD: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(30);
@@ -235,6 +237,9 @@ pub struct Shared {
     snapshot: AtomicBool,
     /// The capture thread is running.
     capturing: AtomicBool,
+    /// Both watchers are paused (the threat toggle hotkey): nothing is
+    /// captured and the alerts' state is kept as it was.
+    paused: AtomicBool,
     /// Characters the grabber skips this round: every client in a system
     /// sees the same Local, so one of them at a time is enough.
     resting: Mutex<HashSet<String>>,
@@ -338,7 +343,16 @@ impl Shared {
 
     /// Whether frames are wanted at all.
     fn wanted(&self) -> bool {
-        self.watching(Watch::Local) || self.watching(Watch::Grid)
+        !self.paused() && (self.watching(Watch::Local) || self.watching(Watch::Grid))
+    }
+
+    /// Whether the threat toggle hotkey paused both watchers.
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
     }
 
     /// How long a client may go without a capture while the overview is
@@ -394,6 +408,45 @@ pub fn request_snapshot() -> bool {
             true
         }
         _ => false,
+    }
+}
+
+/// Pause both watchers, or resume them (the threat toggle hotkey), and
+/// say so in a notification. Nothing to pause when neither is on.
+pub fn toggle_paused() {
+    let Some(shared) = SHARED.get() else {
+        return;
+    };
+    let (local, grid) = (shared.settings().enabled, shared.grid_settings().enabled);
+    if !shared.paused() && !local && !grid {
+        notify::send(
+            "No threat watch to pause",
+            "Turn on Local or the grid scan in the Threats tab first.",
+            Urgency::Normal,
+        );
+        return;
+    }
+    let paused = !shared.paused();
+    shared.set_paused(paused);
+    let what = match (local, grid) {
+        (true, false) => "Local",
+        (false, true) => "Grid scan",
+        _ => "Local and grid scan",
+    };
+    if paused {
+        println!("Threat watch paused via hotkey");
+        notify::send(
+            "Threat watch paused",
+            &format!("{what} alerts are off until you press the hotkey again."),
+            Urgency::Normal,
+        );
+    } else {
+        println!("Threat watch resumed via hotkey");
+        notify::send(
+            "Threat watch resumed",
+            &format!("{what} alerts are back on."),
+            Urgency::Normal,
+        );
     }
 }
 
@@ -463,6 +516,7 @@ pub fn spawn(config: &Config) {
         set_up: Mutex::new(None),
         snapshot: AtomicBool::new(false),
         capturing: AtomicBool::new(false),
+        paused: AtomicBool::new(false),
         resting: Mutex::new(HashSet::new()),
     });
     let _ = SHARED.set(Arc::clone(&shared));
@@ -554,6 +608,8 @@ impl Scanner {
         let mut last_check = Instant::now();
         let mut last_turn = Instant::now();
         let mut turn_gap = CAPTURE;
+        let mut was_paused = false;
+        let mut resumed: Option<Instant> = None;
         loop {
             if last_reload.elapsed() >= RELOAD {
                 last_reload = Instant::now();
@@ -577,6 +633,11 @@ impl Scanner {
                 self.take_turns(&tracker);
             }
 
+            let paused = self.shared.paused();
+            if was_paused && !paused {
+                resumed = Some(Instant::now());
+            }
+            was_paused = paused;
             if last_check.elapsed() >= CHECK {
                 last_check = Instant::now();
                 for change in tracker.poll() {
@@ -588,8 +649,13 @@ impl Scanner {
                         s.system = Some(change.system.clone());
                     }
                 }
-                self.check(&tracker);
-                self.check_grid(&tracker);
+                // While paused, and until the clients' frames are back, the
+                // clients and the alerts stay as they were: what was there
+                // before the pause doesn't alert again.
+                if !paused && resumed.is_none_or(|t| t.elapsed() >= RESUME_GRACE) {
+                    self.check(&tracker);
+                    self.check_grid(&tracker);
+                }
             }
         }
     }

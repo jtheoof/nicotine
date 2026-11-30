@@ -488,6 +488,25 @@ fn hotkeys_section(panel: &Panel) -> Element<'_, Message> {
             toggle_previews.push(button(text("Clear")).on_press(Message::ClearTogglePreviews));
     }
 
+    let threats_label = match panel.config.toggle_threats_key {
+        Some(vk) => code_to_label(vk),
+        None => "None".to_string(),
+    };
+    let mut toggle_threats = bind_row(
+        panel,
+        "Pause threat watch:",
+        CaptureTarget::ToggleThreats,
+        threats_label,
+    )
+    .push(modifier_pick(
+        panel.config.toggle_threats_modifier,
+        Message::ToggleThreatsModifierChanged,
+    ));
+    if panel.config.toggle_threats_key.is_some() {
+        toggle_threats =
+            toggle_threats.push(button(text("Clear")).on_press(Message::ClearToggleThreats));
+    }
+
     column![
         section_header("Keyboard Hotkeys"),
         checkbox(panel.config.enable_keyboard_buttons)
@@ -503,6 +522,12 @@ fn hotkeys_section(panel: &Panel) -> Element<'_, Message> {
         caption(
             "Toggle previews shows/hides all preview windows with one key — independent of \
              keyboard cycling. Leave unbound if you don't want it."
+        ),
+        toggle_threats,
+        caption(
+            "Pause threat watch stops and restarts both threat watchers (Local and the grid \
+             scan) with one key, with a notification each time. It doesn't change their \
+             switches in the Threats tab, and restarting Nicotine resumes them."
         ),
         checkbox(panel.config.hotkeys_eve_focus_only)
             .label("Only when an EVE client is focused")

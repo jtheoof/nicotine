@@ -28,6 +28,8 @@ const HOTKEY_BACKWARD_ID: i32 = 1002;
 /// Global hotkey that flips `LiveSettings.show_previews` (show/hide all
 /// preview windows). Registered only when the user has bound a key.
 const HOTKEY_TOGGLE_PREVIEWS_ID: i32 = 1003;
+/// Global hotkey that pauses or resumes the threat watchers.
+const HOTKEY_TOGGLE_THREATS_ID: i32 = 1004;
 /// Per-character hotkey IDs are assigned starting here, one per bound
 /// character, in the order the config lists them. Separated from the
 /// cycle IDs so the message dispatch can tell them apart by ID range.
@@ -369,6 +371,13 @@ fn run_listener(
             continue;
         }
 
+        // Threat watch toggle hotkey? (Nothing to toggle on Windows yet:
+        // the watchers capture on Wayland only, but the binding is kept.)
+        if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_TOGGLE_THREATS_ID {
+            crate::local_scan::toggle_paused();
+            continue;
+        }
+
         // Per-character jump hotkey?
         if msg.message == WM_HOTKEY {
             let id = msg.wParam.0 as i32;
@@ -427,6 +436,16 @@ unsafe fn do_register_hotkeys(config: &Config) {
         let _ = RegisterHotKey(
             None,
             HOTKEY_TOGGLE_PREVIEWS_ID,
+            modifier_to_winapi(modifier),
+            vk as u32,
+        );
+    }
+
+    if let Some(vk) = config.toggle_threats_key {
+        let modifier = config.toggle_threats_modifier.and_then(modifier_kind);
+        let _ = RegisterHotKey(
+            None,
+            HOTKEY_TOGGLE_THREATS_ID,
             modifier_to_winapi(modifier),
             vk as u32,
         );
@@ -494,6 +513,7 @@ fn unregister_hotkeys() {
         let _ = UnregisterHotKey(None, HOTKEY_FORWARD_ID);
         let _ = UnregisterHotKey(None, HOTKEY_BACKWARD_ID);
         let _ = UnregisterHotKey(None, HOTKEY_TOGGLE_PREVIEWS_ID);
+        let _ = UnregisterHotKey(None, HOTKEY_TOGGLE_THREATS_ID);
         let mut lookup = character_lookup().lock().unwrap();
         for id in lookup.keys() {
             let _ = UnregisterHotKey(None, *id);

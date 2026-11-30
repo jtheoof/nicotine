@@ -28,6 +28,8 @@ pub enum ThreatsMsg {
     TabRenamed(usize, String),
     /// Tick or untick a tab's Alert.
     TabAlert(usize, bool),
+    /// Lift the threat toggle hotkey's pause.
+    Resume,
     /// Re-render: the clients' status changes on its own.
     Poll,
 }
@@ -122,6 +124,11 @@ pub fn update(panel: &mut Panel, m: ThreatsMsg) {
             if let Some(t) = panel.config.grid_scan.tabs.get_mut(i) {
                 t.alert = on;
                 panel.touch();
+            }
+        }
+        ThreatsMsg::Resume => {
+            if let Some(shared) = local_scan::shared() {
+                shared.set_paused(false);
             }
         }
         ThreatsMsg::Poll => {
@@ -540,7 +547,18 @@ fn grid_section(panel: &Panel) -> Element<'_, Message> {
 }
 
 pub fn view(panel: &Panel) -> Element<'_, Message> {
-    column![local_section(panel), grid_section(panel)]
-        .spacing(28)
+    let mut col = column![].spacing(28);
+    if local_scan::shared().is_some_and(|s| s.paused()) {
+        col = col.push(
+            row![
+                text("Threat watch is paused (hotkey): no captures, no alerts.").color(danger()),
+                button(text("Resume")).on_press(msg(ThreatsMsg::Resume)),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        );
+    }
+    col.push(local_section(panel))
+        .push(grid_section(panel))
         .into()
 }

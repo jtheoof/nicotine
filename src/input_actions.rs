@@ -52,6 +52,8 @@ pub enum InputAction {
     },
     /// Show or hide every preview window.
     TogglePreviews,
+    /// Pause or resume the threat watchers (Local and the overview).
+    ToggleThreats,
 }
 
 /// An action and whether it runs only while an EVE client has focus.
@@ -145,7 +147,7 @@ pub fn run_action(
     let sync = match action {
         InputAction::SwitchTo { .. } => true,
         InputAction::Forward { .. } | InputAction::Backward { .. } => !in_grace,
-        InputAction::TogglePreviews => false,
+        InputAction::TogglePreviews | InputAction::ToggleThreats => false,
     };
     if check_focus || sync {
         let active = wm.get_active_window().ok();
@@ -173,6 +175,10 @@ pub fn run_action(
                 );
             }
             crate::tray::refresh();
+            Ok(())
+        }
+        InputAction::ToggleThreats => {
+            crate::local_scan::toggle_paused();
             Ok(())
         }
     }

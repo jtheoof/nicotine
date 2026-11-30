@@ -195,6 +195,14 @@ pub struct Config {
     /// `None` = no modifier (the bare key toggles).
     #[serde(default)]
     pub toggle_previews_modifier: Option<u16>,
+    /// Optional global hotkey that pauses and resumes both threat
+    /// watchers (Local and the grid scan) at once. The pause isn't
+    /// saved: Nicotine starts watching.
+    #[serde(default)]
+    pub toggle_threats_key: Option<u16>,
+    /// Optional modifier for `toggle_threats_key`.
+    #[serde(default)]
+    pub toggle_threats_modifier: Option<u16>,
     /// Keyboard hotkeys (cycling, character jumps, preview toggle) act
     /// only while an EVE client has focus, so the same keys stay free in
     /// other apps.
@@ -698,6 +706,8 @@ impl Config {
             constrain_aspect: default_constrain_aspect(),
             toggle_previews_key: None,
             toggle_previews_modifier: None,
+            toggle_threats_key: None,
+            toggle_threats_modifier: None,
             hotkeys_eve_focus_only: false,
             characters: Vec::new(),
             display_mode: default_display_mode(),
@@ -849,6 +859,8 @@ mod tests {
             constrain_aspect: false,
             toggle_previews_key: None,
             toggle_previews_modifier: None,
+            toggle_threats_key: None,
+            toggle_threats_modifier: None,
             hotkeys_eve_focus_only: false,
             characters: Vec::new(),
             display_mode: DisplayMode::Previews,
@@ -906,6 +918,8 @@ mod tests {
             constrain_aspect: false,
             toggle_previews_key: None,
             toggle_previews_modifier: None,
+            toggle_threats_key: None,
+            toggle_threats_modifier: None,
             hotkeys_eve_focus_only: false,
             characters: Vec::new(),
             display_mode: DisplayMode::Previews,
@@ -962,6 +976,8 @@ mod tests {
             constrain_aspect: true,
             toggle_previews_key: Some(67),
             toggle_previews_modifier: Some(42),
+            toggle_threats_key: Some(20),
+            toggle_threats_modifier: Some(125),
             hotkeys_eve_focus_only: false,
             characters: Vec::new(),
             display_mode: DisplayMode::Previews,
@@ -995,6 +1011,14 @@ mod tests {
             deserialized.toggle_previews_key,
             Some(67),
             "toggle_previews_key binding must survive a save/load round-trip"
+        );
+        assert_eq!(
+            (
+                deserialized.toggle_threats_key,
+                deserialized.toggle_threats_modifier
+            ),
+            (Some(20), Some(125)),
+            "the threat toggle binding must survive a save/load round-trip"
         );
         assert_eq!(
             deserialized.toggle_previews_modifier,
