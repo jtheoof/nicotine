@@ -189,6 +189,7 @@ Previews and the list window:
 - **Left-click-drag** to reposition; edges snap to adjacent windows
 - **Click without drag** on a preview to foreground that EVE client
 - **Lock positions** in the panel to freeze the layout during play
+- **Rate** (Display tab, Wayland) sets how often previews refresh: 20 fps by default, up to your fastest monitor's refresh rate. A preview never refreshes faster than its client draws, and a higher rate can make background clients draw more. `NICOTINE_PREVIEW_FPS` overrides it. X11 and Windows previews follow the client by themselves.
 
 With **Keep running in the tray** on (Display tab → System Tray), closing the panel leaves Nicotine running behind a tray icon; click the icon to reopen the panel, or right-click it to show/hide previews, restack or quit. **Start hidden in the tray** skips the panel at launch, which suits autostart. On Linux the icon needs a StatusNotifierItem tray: KDE Plasma, waybar's `tray` module (Hyprland, Sway), or GNOME with the AppIndicator extension. Without one, closing the panel quits as usual.
 

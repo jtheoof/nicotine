@@ -107,7 +107,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
 
-use crate::config::{DisplayMode, LiveSettings, OutputChoice};
+use crate::config::{DisplayMode, LiveSettings, OutputChoice, MIN_PREVIEW_FPS};
 use crate::cycle_state::CycleState;
 use crate::preview_common::{
     focus_keeps_previews, preview_should_hide, snap_position, DragRect, DragState, FocusGate,
@@ -126,16 +126,14 @@ use crate::window_manager::{
     WindowManager,
 };
 
-/// Poll timeout for the event loop. Capture starts and reconcile run on
-/// these ticks; frame delivery itself is event-driven.
+/// Longest wait of the event loop; it wakes sooner for the next capture
+/// due. Frame delivery itself is event-driven.
 const TICK: Duration = Duration::from_millis(8);
 /// How often the preview set is reconciled against EVE windows and
 /// LiveSettings (sizes, opacity, show/hide).
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(100);
-/// Default thumbnail refresh cap. Each capture is a full-resolution
-/// GPU→shm readback plus re-upload, so this is the main cost knob of the
-/// shm path. Override with `NICOTINE_PREVIEW_FPS`.
-const DEFAULT_CAPTURE_FPS: u32 = 20;
+/// The most `preview_fps` can be when no monitor tells its refresh rate.
+const FALLBACK_MAX_FPS: u32 = 60;
 /// Capture buffers per preview: one on screen, one being filled.
 const CAPTURE_BUFFERS: usize = 2;
 /// Consecutive failed captures into dmabufs (with none succeeding) before
@@ -287,11 +285,20 @@ struct Capture {
     bufs: Vec<CaptureBuf>,
     /// Failed dmabuf captures since the last success.
     dmabuf_failures: u32,
-    last_start: Instant,
+    /// When the next capture may start.
+    next_due: Instant,
     stopped: bool,
 }
 
 impl Capture {
+    /// Whether a capture could start, were it due.
+    fn ready(&self) -> bool {
+        !self.stopped
+            && self.frame.is_none()
+            && self.size.is_some()
+            && self.bufs.iter().any(|b| !b.on_screen)
+    }
+
     fn free_buffers(&mut self) {
         for b in self.bufs.drain(..) {
             b.buffer.destroy();
@@ -535,6 +542,29 @@ fn carry_to_output(
     ))
 }
 
+/// A refresh rate in mHz, as frames a second.
+fn refresh_fps(mhz: i32) -> u32 {
+    (mhz.max(0) as u32 + 500) / 1000
+}
+
+/// The refresh rate of previews: the setting, within what the fastest
+/// monitor can show, unless `NICOTINE_PREVIEW_FPS` overrides it.
+fn effective_fps(setting: u32, override_fps: Option<u32>, max: u32) -> u32 {
+    override_fps.unwrap_or_else(|| setting.clamp(MIN_PREVIEW_FPS, max.max(MIN_PREVIEW_FPS)))
+}
+
+/// When the capture after one due at `due` and started at `now` is due: a
+/// steady `interval` apart, so a late start doesn't slow the rate down.
+/// More than an interval behind (the client drew nothing new), from now.
+fn next_capture(due: Instant, now: Instant, interval: Duration) -> Instant {
+    let next = due + interval;
+    if next > now {
+        next
+    } else {
+        now + interval
+    }
+}
+
 /// Picker entry for a monitor: "DP-3 · LG ULTRAGEAR+ (3840×2160)".
 fn output_choice(name: &str, model: &str, size: (i32, i32)) -> OutputChoice {
     let model = model.trim();
@@ -687,11 +717,11 @@ impl Manager {
         let toplevel_list = ForeignToplevelList::new(&globals, &qh);
         let chrome_pool = SlotPool::new(512 * 1024, &shm).context("chrome shm pool")?;
 
-        let capture_fps = std::env::var("NICOTINE_PREVIEW_FPS")
+        let fps_override = std::env::var("NICOTINE_PREVIEW_FPS")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
-            .filter(|f| (1..=240).contains(f))
-            .unwrap_or(DEFAULT_CAPTURE_FPS);
+            .filter(|f| (1..=1000).contains(f));
+        live.lock_recover().preview_fps_override = fps_override;
 
         let mut manager = Manager {
             registry_state: RegistryState::new(&globals),
@@ -726,7 +756,7 @@ impl Manager {
             next_offset: 0,
             active_character: None,
             focus_gate: FocusGate::default(),
-            capture_interval: Duration::from_secs(1) / capture_fps,
+            capture_interval: Duration::from_secs(1) / FALLBACK_MAX_FPS,
             title_font,
             title_font_px: font.size_px,
             theme,
@@ -749,9 +779,11 @@ impl Manager {
         queue.roundtrip(&mut manager).context("initial roundtrip")?;
         queue.roundtrip(&mut manager).context("second roundtrip")?;
         manager.publish_outputs();
+        manager.update_capture_interval();
         println!(
-            "Wayland preview manager started (layer-shell overlay + ext-image-copy-capture, {} buffers, {capture_fps} fps cap)",
-            if manager.dmabuf_disabled { "shm" } else { "dmabuf" }
+            "Wayland preview manager started (layer-shell overlay + ext-image-copy-capture, {} buffers, {} fps cap)",
+            if manager.dmabuf_disabled { "shm" } else { "dmabuf" },
+            (1.0 / manager.capture_interval.as_secs_f64()).round()
         );
         Ok((queue, manager))
     }
@@ -763,7 +795,31 @@ impl Manager {
         }
     }
 
-    /// Flush requests, wait up to `TICK` for compositor events, and
+    /// How long to wait for events: until the next capture that could
+    /// start is due, `TICK` at most.
+    fn wait(&self) -> Duration {
+        let now = Instant::now();
+        self.previews
+            .values()
+            .filter(|p| p.configured && p.capture.ready())
+            .map(|p| p.capture.next_due.saturating_duration_since(now))
+            .fold(TICK, Duration::min)
+    }
+
+    /// Follow the frame rate setting and the monitors.
+    fn update_capture_interval(&mut self) {
+        let fps = {
+            let l = self.live.lock_recover();
+            effective_fps(
+                l.preview_fps,
+                l.preview_fps_override,
+                l.preview_fps_max.unwrap_or(FALLBACK_MAX_FPS),
+            )
+        };
+        self.capture_interval = Duration::from_secs(1) / fps;
+    }
+
+    /// Flush requests, wait (see `wait`) for compositor events, and
     /// dispatch whatever arrived.
     fn pump_events(&mut self, queue: &mut EventQueue<Self>) -> Result<()> {
         queue.dispatch_pending(self).context("dispatch")?;
@@ -775,10 +831,9 @@ impl Manager {
                     fd.as_fd(),
                     nix::poll::PollFlags::POLLIN,
                 )];
-                match nix::poll::poll(
-                    &mut fds,
-                    nix::poll::PollTimeout::from(TICK.as_millis() as u16),
-                ) {
+                // Whole milliseconds, rounded up: waking early would spin.
+                let wait = self.wait().as_micros().div_ceil(1000) as u16;
+                match nix::poll::poll(&mut fds, nix::poll::PollTimeout::from(wait)) {
                     Ok(n) => n > 0,
                     Err(nix::errno::Errno::EINTR) => false,
                     Err(e) => return Err(e).context("poll wayland fd"),
@@ -812,6 +867,7 @@ impl Manager {
     // ---- reconcile -------------------------------------------------------
 
     fn reconcile(&mut self, qh: &QueueHandle<Self>) {
+        self.update_capture_interval();
         let (show, mode, hide_active, hide_unfocused, width, height, opacity) = {
             let l = self.live.lock_recover();
             (
@@ -968,7 +1024,18 @@ impl Manager {
             .collect();
         // Left-to-right, top-to-bottom, like the physical layout.
         outputs.sort_by_key(|(x, y, _)| (*x, *y));
-        self.live.lock_recover().outputs = outputs.into_iter().map(|(_, _, c)| c).collect();
+        let fastest = self
+            .output_state
+            .outputs()
+            .filter_map(|o| self.output_state.info(&o))
+            .filter_map(|i| i.modes.iter().find(|m| m.current).map(|m| m.refresh_rate))
+            .map(refresh_fps)
+            .max()
+            .filter(|fps| *fps >= MIN_PREVIEW_FPS)
+            .unwrap_or(FALLBACK_MAX_FPS);
+        let mut live = self.live.lock_recover();
+        live.outputs = outputs.into_iter().map(|(_, _, c)| c).collect();
+        live.preview_fps_max = Some(fastest);
     }
 
     /// Monitor preview `name` belongs on: the "Preview monitor" choice,
@@ -1159,7 +1226,7 @@ impl Manager {
                 _pool: None,
                 bufs: Vec::new(),
                 dmabuf_failures: 0,
-                last_start: Instant::now() - Duration::from_secs(1),
+                next_due: Instant::now(),
                 stopped: false,
             },
             drag: DragState::default(),
@@ -1688,7 +1755,8 @@ impl Manager {
                 continue;
             }
             let cap = &mut p.capture;
-            if cap.stopped || cap.frame.is_some() || cap.last_start.elapsed() < interval {
+            let now = Instant::now();
+            if !cap.ready() || cap.next_due > now {
                 continue;
             }
             let Some((w, h)) = cap.size else {
@@ -1702,7 +1770,7 @@ impl Manager {
             frame.damage_buffer(0, 0, w as i32, h as i32);
             frame.capture();
             cap.frame = Some((frame, idx));
-            cap.last_start = Instant::now();
+            cap.next_due = next_capture(cap.next_due, now, interval);
         }
     }
 
@@ -3039,6 +3107,9 @@ mod tests {
             preview_width: 480,
             preview_height: 270,
             preview_opacity: 100,
+            preview_fps: 20,
+            preview_fps_max: None,
+            preview_fps_override: None,
             display_mode: DisplayMode::List,
             positions_locked: true,
             show_previews: true,
@@ -3194,6 +3265,9 @@ mod tests {
             preview_width: 480,
             preview_height: 270,
             preview_opacity: 100,
+            preview_fps: 20,
+            preview_fps_max: None,
+            preview_fps_override: None,
             display_mode: DisplayMode::Previews,
             positions_locked: true,
             show_previews: true,
@@ -3275,6 +3349,28 @@ mod tests {
         assert!(frames > 0, "no frames captured");
         m.previews.clear();
         m.pump_events(&mut queue).unwrap();
+    }
+
+    #[test]
+    fn frame_rate_stays_within_the_monitors() {
+        assert_eq!(refresh_fps(144_050), 144);
+        assert_eq!(refresh_fps(59_940), 60);
+        assert_eq!(effective_fps(20, None, 240), 20);
+        assert_eq!(effective_fps(500, None, 144), 144);
+        assert_eq!(effective_fps(0, None, 144), MIN_PREVIEW_FPS);
+        assert_eq!(effective_fps(20, Some(1), 144), 1, "the override wins");
+    }
+
+    #[test]
+    fn captures_keep_a_steady_pace() {
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        let i = Duration::from_millis(10);
+        assert_eq!(next_capture(ms(0), ms(0), i), ms(10));
+        // Started 3 ms late: the next one is still on schedule.
+        assert_eq!(next_capture(ms(10), ms(13), i), ms(20));
+        // The client drew nothing for a while: no burst to catch up.
+        assert_eq!(next_capture(ms(20), ms(500), i), ms(510));
     }
 
     #[test]

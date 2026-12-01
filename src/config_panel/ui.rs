@@ -575,6 +575,34 @@ fn previews_section(panel: &Panel) -> Element<'_, Message> {
         panel.config.preview_opacity,
         "%",
     ));
+
+    // Wayland previews only: elsewhere no maximum is published.
+    let (fps_max, fps_override) = {
+        let live = panel.live.lock().unwrap();
+        (live.preview_fps_max, live.preview_fps_override)
+    };
+    if fps_max.is_some() {
+        col = col.push(slider_field(
+            panel,
+            SliderField::PreviewFps,
+            "Rate:",
+            panel.config.preview_fps,
+            "fps",
+        ));
+        col = col.push(match fps_override {
+            Some(fps) => text(format!(
+                "NICOTINE_PREVIEW_FPS={fps} is set and wins over this until Nicotine restarts \
+                 without it."
+            ))
+            .size(CAPTION_SIZE)
+            .color(danger())
+            .into(),
+            None => caption(
+                "How often previews refresh, up to your fastest monitor's rate. Higher is \
+                 smoother, but costs GPU time and can make background clients draw more.",
+            ),
+        });
+    }
     col.into()
 }
 
@@ -595,7 +623,9 @@ fn slider_field<'a>(
         .unwrap_or("");
     row![
         text(label).width(Length::Fixed(70.0)),
-        slider(field.range(), value, move |v| field.change_message(v)).step(1u32),
+        slider(field.range(panel.fps_max()), value, move |v| field
+            .change_message(v))
+        .step(1u32),
         text_input("", buffer)
             .on_input(move |s| Message::SliderTextChanged(field, s))
             .on_submit(Message::SliderTextCommit(field))

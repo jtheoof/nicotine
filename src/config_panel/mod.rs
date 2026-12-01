@@ -1,4 +1,4 @@
-use crate::config::{CharacterHotkey, Config, LiveSettings};
+use crate::config::{CharacterHotkey, Config, LiveSettings, MIN_PREVIEW_FPS};
 use iced::{Color, Element, Subscription, Task, Theme};
 
 use crate::theme::PanelPalette;
@@ -67,6 +67,8 @@ pub(super) enum SliderField {
     PreviewWidth,
     PreviewHeight,
     PreviewOpacity,
+    /// Shown only where the preview manager publishes a maximum.
+    PreviewFps,
     /// The single "size" slider shown when aspect ratio is constrained.
     /// Drives width; height follows from the locked ratio. Reuses the
     /// width range so the editable readout / clamp logic is shared.
@@ -74,11 +76,13 @@ pub(super) enum SliderField {
 }
 
 impl SliderField {
-    pub(super) fn range(self) -> std::ops::RangeInclusive<u32> {
+    /// `fps_max` is the most the frame rate can be (see `Panel::fps_max`).
+    pub(super) fn range(self, fps_max: u32) -> std::ops::RangeInclusive<u32> {
         match self {
             SliderField::PreviewWidth | SliderField::PreviewSize => 120..=800,
             SliderField::PreviewHeight => 80..=600,
             SliderField::PreviewOpacity => 10..=100,
+            SliderField::PreviewFps => MIN_PREVIEW_FPS..=fps_max.max(MIN_PREVIEW_FPS),
         }
     }
 
@@ -89,6 +93,7 @@ impl SliderField {
             SliderField::PreviewWidth => Message::PreviewWidthChanged(value),
             SliderField::PreviewHeight => Message::PreviewHeightChanged(value),
             SliderField::PreviewOpacity => Message::PreviewOpacityChanged(value),
+            SliderField::PreviewFps => Message::PreviewFpsChanged(value),
             SliderField::PreviewSize => Message::PreviewSizeChanged(value),
         }
     }
@@ -96,9 +101,9 @@ impl SliderField {
     /// Parse and clamp a typed readout value to the slider's range. `None`
     /// if the text isn't a usable number (empty / non-numeric / overflow),
     /// in which case the readout should snap back to the live value.
-    fn parse_input(self, text: &str) -> Option<u32> {
+    fn parse_input(self, text: &str, fps_max: u32) -> Option<u32> {
         let value = text.parse::<u32>().ok()?;
-        let range = self.range();
+        let range = self.range(fps_max);
         Some(value.clamp(*range.start(), *range.end()))
     }
 
@@ -108,6 +113,7 @@ impl SliderField {
             SliderField::PreviewWidth | SliderField::PreviewSize => panel.config.preview_width,
             SliderField::PreviewHeight => panel.config.preview_height,
             SliderField::PreviewOpacity => panel.config.preview_opacity,
+            SliderField::PreviewFps => panel.config.preview_fps,
         }
     }
 }
@@ -135,8 +141,8 @@ fn aspect_ratio_of(width: u32, height: u32) -> f64 {
 /// from it — so the ratio is preserved instead of being clamped on one axis
 /// only (which would visibly distort the preview at the extremes).
 fn constrain_dimensions(target_width: u32, ratio: f64) -> (u32, u32) {
-    let w_range = SliderField::PreviewWidth.range();
-    let h_range = SliderField::PreviewHeight.range();
+    let w_range = SliderField::PreviewWidth.range(0);
+    let h_range = SliderField::PreviewHeight.range(0);
     let (w_min, w_max) = (*w_range.start(), *w_range.end());
     let (h_min, h_max) = (*h_range.start(), *h_range.end());
 
@@ -268,6 +274,13 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    /// The most the preview frame rate can be: the fastest monitor's
+    /// refresh rate, or the current setting while that isn't known.
+    pub(super) fn fps_max(&self) -> u32 {
+        let live = self.live.lock().unwrap();
+        live.preview_fps_max.unwrap_or(self.config.preview_fps)
+    }
+
     fn new(
         config: Config,
         live: Arc<Mutex<LiveSettings>>,
@@ -283,6 +296,7 @@ impl Panel {
             SliderField::PreviewOpacity,
             config.preview_opacity.to_string(),
         );
+        slider_text.insert(SliderField::PreviewFps, config.preview_fps.to_string());
         slider_text.insert(SliderField::PreviewSize, config.preview_width.to_string());
         let aspect_ratio = aspect_ratio_of(config.preview_width, config.preview_height);
         let sync = sync_tab::SyncTab::new(&config);
@@ -493,6 +507,7 @@ pub(super) enum Message {
     PreviewHeightChanged(u32),
     PreviewSizeChanged(u32),
     PreviewOpacityChanged(u32),
+    PreviewFpsChanged(u32),
     SliderTextChanged(SliderField, String),
     SliderTextCommit(SliderField),
     OpenLink(String),
@@ -766,6 +781,14 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                 .insert(SliderField::PreviewOpacity, o.to_string());
             panel.touch();
         }
+        Message::PreviewFpsChanged(fps) => {
+            panel.config.preview_fps = fps;
+            panel.live.lock().unwrap().preview_fps = fps;
+            panel
+                .slider_text
+                .insert(SliderField::PreviewFps, fps.to_string());
+            panel.touch();
+        }
         Message::SliderTextChanged(field, s) => {
             panel.slider_text.insert(field, digits_only(&s));
         }
@@ -776,6 +799,7 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                     .get(&field)
                     .map(String::as_str)
                     .unwrap_or(""),
+                panel.fps_max(),
             );
             if let Some(v) = parsed {
                 panel.slider_text.insert(field, v.to_string());
@@ -1487,12 +1511,13 @@ mod tests {
             SliderField::PreviewWidth,
             SliderField::PreviewHeight,
             SliderField::PreviewOpacity,
+            SliderField::PreviewFps,
             SliderField::PreviewSize,
         ] {
-            let r = field.range();
-            assert_eq!(field.parse_input("999999"), Some(*r.end()));
-            assert_eq!(field.parse_input("0"), Some(*r.start()));
-            assert_eq!(field.parse_input(""), None);
+            let r = field.range(144);
+            assert_eq!(field.parse_input("999999", 144), Some(*r.end()));
+            assert_eq!(field.parse_input("0", 144), Some(*r.start()));
+            assert_eq!(field.parse_input("", 144), None);
         }
     }
 
