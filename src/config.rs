@@ -38,6 +38,16 @@ pub struct LiveSettings {
     pub preview_width: u32,
     pub preview_height: u32,
     pub preview_opacity: u32,
+    /// Mirror of `config.preview_fps`.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub preview_fps: u32,
+    /// The fastest monitor's refresh rate, the most `preview_fps` can be,
+    /// published by the Wayland preview manager. `None` where the setting
+    /// doesn't apply (the panel hides it).
+    pub preview_fps_max: Option<u32>,
+    /// `NICOTINE_PREVIEW_FPS`, which wins over `preview_fps`; published
+    /// with `preview_fps_max` so the panel can say so.
+    pub preview_fps_override: Option<u32>,
     pub display_mode: DisplayMode,
     /// When true, both preview windows and the client-list window
     /// ignore mouse drags so they can't accidentally be knocked out of
@@ -83,6 +93,9 @@ impl LiveSettings {
             preview_width: config.preview_width,
             preview_height: config.preview_height,
             preview_opacity: config.preview_opacity,
+            preview_fps: config.preview_fps,
+            preview_fps_max: None,
+            preview_fps_override: None,
             display_mode: config.display_mode,
             positions_locked: config.positions_locked,
             show_previews: config.show_previews,
@@ -145,6 +158,11 @@ pub struct Config {
     /// Preview-window opacity as a percentage, 10–100 (100 = fully opaque).
     #[serde(default = "default_preview_opacity")]
     pub preview_opacity: u32,
+    /// How many times a second each preview is refreshed, at most (Wayland
+    /// previews; X11 and Windows ones follow the client by themselves).
+    /// Between `MIN_PREVIEW_FPS` and the fastest monitor's refresh rate.
+    #[serde(default = "default_preview_fps")]
+    pub preview_fps: u32,
     /// Whether DWM preview windows are spawned at all (Windows only). When
     /// false, the daemon runs headless and you cycle via hotkeys / CLI only.
     #[serde(default = "default_show_previews")]
@@ -492,6 +510,14 @@ fn default_preview_opacity() -> u32 {
     100
 }
 
+/// The fewest refreshes a second `preview_fps` can ask for.
+pub const MIN_PREVIEW_FPS: u32 = 5;
+
+/// Smooth enough to see what a client is doing, and cheap.
+fn default_preview_fps() -> u32 {
+    20
+}
+
 fn default_show_previews() -> bool {
     true
 }
@@ -621,6 +647,7 @@ impl Config {
             preview_width: default_preview_width(),
             preview_height: default_preview_height(),
             preview_opacity: default_preview_opacity(),
+            preview_fps: default_preview_fps(),
             show_previews: default_show_previews(),
             hide_active_preview: default_hide_active_preview(),
             hide_previews_unless_eve_focused: false,
@@ -768,6 +795,7 @@ mod tests {
             preview_width: 320,
             preview_height: 180,
             preview_opacity: 100,
+            preview_fps: 20,
             show_previews: true,
             hide_active_preview: false,
             hide_previews_unless_eve_focused: false,
@@ -823,6 +851,7 @@ mod tests {
             preview_width: 320,
             preview_height: 180,
             preview_opacity: 100,
+            preview_fps: 20,
             show_previews: true,
             hide_active_preview: false,
             hide_previews_unless_eve_focused: false,
@@ -877,6 +906,7 @@ mod tests {
             preview_width: 320,
             preview_height: 180,
             preview_opacity: 55,
+            preview_fps: 72,
             show_previews: true,
             hide_active_preview: true,
             hide_previews_unless_eve_focused: true,
@@ -899,6 +929,7 @@ mod tests {
         // Non-default on purpose: proves the value is actually persisted,
         // not silently masked by the serde default on load.
         assert_eq!(deserialized.preview_opacity, 55);
+        assert_eq!(deserialized.preview_fps, 72);
         assert!(
             deserialized.hide_active_preview,
             "hide_active_preview must survive a save/load round-trip"
