@@ -43,6 +43,9 @@ pub const KEEP: &[&[&str]] = &[
     &["ui", "plex_value"],
     &["ui", "industry_*"], // job inputs, runs, outputs, paying account
     &["ui", "tracked_opportunities_*"], // agency: tracked sites and missions
+    // My Contracts' Owner filter names the character (or its corp): another
+    // character's name there makes the window refuse to list contracts.
+    &["ui", "mycontracts_filter_owner"],
     // The selected tab of each window stack (intel channels, chat,
     // inventory: numbered) and of the main chat window, as a position and
     // a name. Tab order can differ between clients, so a copied position
@@ -647,6 +650,29 @@ mod tests {
         }
         // The ship HUD's options are layout: synced.
         assert_eq!(get(ui, "shipuialigntop"), Some(&setting(i(1))));
+    }
+
+    #[test]
+    fn keeps_the_targets_contracts_owner() {
+        let char_file = |owner, status| {
+            dict(vec![(
+                s("ui"),
+                dict(vec![
+                    (s("mycontracts_filter_owner"), setting(s(owner))),
+                    (s("mycontracts_filter_status"), setting(i(status))),
+                ]),
+            )])
+        };
+        let (src, tgt) = (char_file("Source Pilot", 0), char_file("Target Pilot", 1));
+        let out = merge(&marshal::dump(&src), &marshal::dump(&tgt)).unwrap();
+        let root = marshal::load(&out.data).unwrap();
+        let ui = get(&root, "ui").unwrap();
+        assert_eq!(
+            get(ui, "mycontracts_filter_owner"),
+            Some(&setting(s("Target Pilot")))
+        );
+        // The other filters don't name anyone: synced.
+        assert_eq!(get(ui, "mycontracts_filter_status"), Some(&setting(i(0))));
     }
 
     #[test]
